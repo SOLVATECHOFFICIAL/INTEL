@@ -289,6 +289,8 @@ export function sanitizeAnonymousPostForSearch(
 export function sanitizePublicProfileProjection(
   profile: PublicUserProfile
 ): PublicProfileProjection {
+  const allowPresenceVisibility =
+    profile.showOnlineStatus !== false && profile.isHiddenFromDirectory !== true;
   return {
     fullName: profile.fullName,
     username: profile.username,
@@ -318,6 +320,10 @@ export function sanitizePublicProfileProjection(
       Number.isFinite(profile.followingCount)
         ? Math.max(0, profile.followingCount)
         : 0,
+    showOnlineStatus:
+      profile.isHiddenFromDirectory === true ? false : profile.showOnlineStatus,
+    isOnline: allowPresenceVisibility ? profile.isOnline : undefined,
+    lastSeenAt: allowPresenceVisibility ? profile.lastSeenAt : undefined,
     createdAt: profile.createdAt,
   };
 }
@@ -325,6 +331,10 @@ export function sanitizePublicProfileProjection(
 export function extractTimestampMs(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
   }
   if (value instanceof Date) {
     return value.getTime();

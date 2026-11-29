@@ -292,6 +292,7 @@ service cloud.firestore {
           'showWhatsappPublicly', 'badge', 'isVerified', 'hasPublicActivity',
           'anonymousLikesReceivedCount', 'accountStatus',
           'isHiddenFromDirectory', 'followersCount', 'followingCount',
+          'isOnline', 'lastSeenAt', 'showOnlineStatus',
           'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
@@ -320,6 +321,9 @@ service cloud.firestore {
         data.isHiddenFromDirectory is bool &&
         data.followersCount is int && data.followersCount >= 0 &&
         data.followingCount is int && data.followingCount >= 0 &&
+        (!('isOnline' in data) || data.isOnline is bool) &&
+        (!('lastSeenAt' in data) || data.lastSeenAt is timestamp) &&
+        (!('showOnlineStatus' in data) || data.showOnlineStatus is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -333,6 +337,7 @@ service cloud.firestore {
           'showWhatsappPublicly', 'badge', 'isVerified', 'hasPublicActivity',
           'anonymousLikesReceivedCount', 'accountStatus',
           'isHiddenFromDirectory', 'followersCount', 'followingCount',
+          'isOnline', 'lastSeenAt', 'showOnlineStatus',
           'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
@@ -359,6 +364,9 @@ service cloud.firestore {
         (!('anonymousLikesReceivedCount' in data) || (data.anonymousLikesReceivedCount is int && data.anonymousLikesReceivedCount >= 0)) &&
         (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended']) &&
         (!('isHiddenFromDirectory' in data) || data.isHiddenFromDirectory is bool) &&
+        (!('isOnline' in data) || data.isOnline is bool) &&
+        (!('lastSeenAt' in data) || data.lastSeenAt is timestamp) &&
+        (!('showOnlineStatus' in data) || data.showOnlineStatus is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -369,6 +377,7 @@ service cloud.firestore {
           'level', 'accountCategory', 'photoUrl', 'coverUrl',
           'photoImageId', 'coverImageId', 'publicEmail',
           'publicWhatsapp', 'showWhatsappPublicly',
+          'showOnlineStatus', 'isOnline', 'lastSeenAt',
           'hasPublicActivity', 'updatedAt'
         ]) &&
         (!changed.hasAny(['fullName']) || (data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100)) &&
@@ -393,6 +402,9 @@ service cloud.firestore {
         (!changed.hasAny(['publicEmail']) || isOptionalShortString(data, 'publicEmail', 160)) &&
         (!changed.hasAny(['publicWhatsapp']) || isOptionalShortString(data, 'publicWhatsapp', 24)) &&
         (!changed.hasAny(['showWhatsappPublicly']) || data.showWhatsappPublicly is bool) &&
+        (!changed.hasAny(['showOnlineStatus']) || data.showOnlineStatus is bool) &&
+        (!changed.hasAny(['isOnline']) || data.isOnline is bool) &&
+        (!changed.hasAny(['lastSeenAt']) || data.lastSeenAt == request.time) &&
         (!changed.hasAny(['hasPublicActivity']) || (data.hasPublicActivity is bool && (!isUndergroundSupremeAdminEmail() || data.hasPublicActivity == false)));
     }
 
@@ -1339,11 +1351,24 @@ service cloud.firestore {
             (!('followingCount' in existing()) ? incoming().followingCount == 0 : incoming().followingCount == existing().followingCount) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['badge', 'isHiddenFromDirectory', 'accountStatus', 'followersCount', 'followingCount', 'updatedAt'])
           ) ||
-          // [MEMBER/ADMIN RULE] Narrow WhatsApp public visibility toggle (works for both members & admins regardless of legacy optional fields)
+          // [MEMBER/ADMIN RULE] Narrow privacy visibility toggle (WhatsApp & online presence visibility)
           (isActiveSignedInUser() &&
             isOwnerOf(userId) &&
-            incoming().showWhatsappPublicly is bool &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['showWhatsappPublicly', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly', 'showOnlineStatus']) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly']) || incoming().showWhatsappPublicly is bool) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['showOnlineStatus']) || incoming().showOnlineStatus is bool) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['isOnline']) || incoming().isOnline is bool) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['lastSeenAt']) || incoming().lastSeenAt == request.time) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['showWhatsappPublicly', 'showOnlineStatus', 'isOnline', 'lastSeenAt', 'updatedAt'])
+          ) ||
+          // [MEMBER RULE] Instant real-time user presence heartbeat (Online / Last Seen, excluding underground stealth admin)
+          (isActiveSignedInUser() &&
+            isOwnerOf(userId) &&
+            !isUndergroundSupremeAdminEmail() &&
+            (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory != true) &&
+            incoming().isOnline is bool &&
+            incoming().lastSeenAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastSeenAt', 'updatedAt'])
           ) ||
           // [MEMBER/ADMIN RULE] Narrow avatar/cover image upload or removal without failing on partial legacy profiles
           (isActiveSignedInUser() &&

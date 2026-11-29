@@ -117,20 +117,44 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
       };
     }
 
-    if (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'granted'
-    ) {
-      void verifyStoredPushSubscriptionForUser(user.uid).then((verified) => {
-        if (!cancelled) {
-          setVerifiedForUid(verified ? user.uid : null);
-        }
-      });
+    const syncPushSubscription = () => {
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        void verifyStoredPushSubscriptionForUser(user.uid).then((verified) => {
+          if (!cancelled) {
+            setVerifiedForUid(verified ? user.uid : null);
+          }
+        });
+      }
+    };
+
+    syncPushSubscription();
+
+    const hasServiceWorker =
+      typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+    if (hasServiceWorker) {
+      void navigator.serviceWorker.ready
+        .then(() => {
+          if (!cancelled) syncPushSubscription();
+        })
+        .catch(() => undefined);
+      navigator.serviceWorker.addEventListener(
+        'controllerchange',
+        syncPushSubscription
+      );
     }
 
     return () => {
       cancelled = true;
+      if (hasServiceWorker) {
+        navigator.serviceWorker.removeEventListener(
+          'controllerchange',
+          syncPushSubscription
+        );
+      }
     };
   }, [capability.canShowEnableButton, user, isSuspended, permission, optedOutOverride]);
 

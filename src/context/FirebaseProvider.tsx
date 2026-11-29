@@ -20,6 +20,7 @@ import { clearSearchBundleCache } from '../services/searchDiscovery';
 import { subscribeToAuthChanges } from '../services/auth';
 import {
   dispatchLocalAllowedNotificationsBatch,
+  fetchConfiguredVapidPublicKey,
   markPushReceivedFromServiceWorker,
   syncAppBadgeWithServiceWorker,
   verifyStoredPushSubscriptionForUser,
@@ -268,6 +269,13 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
         ) {
           playNotificationSound(notificationId);
         }
+        const currentUid = auth.currentUser.uid;
+        if (eventType === 'anonymous_reply' || eventType === 'anonymous_reaction') {
+          const existingIds = new Set(
+            liveNotificationsRef.current.map((item) => item.id)
+          );
+          void syncOwnAnonymousReplyNotifications(currentUid, existingIds);
+        }
       }
     };
 
@@ -378,6 +386,7 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
     }
 
     let cancelled = false;
+    void fetchConfiguredVapidPublicKey().catch(() => null);
     void fetchPrivateUserData(activeUid)
       .then((priv) => {
         if (cancelled || !priv) return;

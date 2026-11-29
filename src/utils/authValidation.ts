@@ -634,6 +634,8 @@ export function getAccountTierDisplayLabel(tier: EffectiveAccountTier): string {
 export function toPublicProfileProjection(
   profile: PublicUserProfile
 ): PublicProfileProjection {
+  const allowPresenceVisibility =
+    profile.showOnlineStatus !== false && profile.isHiddenFromDirectory !== true;
   return {
     fullName: profile.fullName,
     username: profile.username,
@@ -660,6 +662,10 @@ export function toPublicProfileProjection(
     accountStatus: profile.accountStatus,
     followersCount: profile.followersCount,
     followingCount: profile.followingCount,
+    showOnlineStatus:
+      profile.isHiddenFromDirectory === true ? false : profile.showOnlineStatus,
+    isOnline: allowPresenceVisibility ? profile.isOnline : undefined,
+    lastSeenAt: allowPresenceVisibility ? profile.lastSeenAt : undefined,
     createdAt: profile.createdAt,
   };
 }

@@ -19,6 +19,10 @@ import { clearPostViewSessionCache } from '../utils/postViews';
 import { notifyViewerSessionReset } from './cacheInvalidation';
 import { clearViewerScopedMediaCache } from './mediaStorage';
 import { clearSearchBundleCache } from './searchDiscovery';
+import {
+  flushOfflinePresenceWithKeepalive,
+  updateUserPresenceStatus,
+} from './firestoreFoundation';
 import { cleanupDevicePushBeforeSignOut } from './webPush';
 
 export interface AuthAccountSummary {
@@ -142,10 +146,18 @@ export async function deleteAuthenticatedUser(user: User): Promise<void> {
 }
 
 export async function signOutCurrentUser(): Promise<void> {
-  const currentUid = auth.currentUser?.uid ?? null;
+  const currentUser = auth.currentUser;
+  const currentUid = currentUser?.uid ?? null;
   try {
+    const token = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
+    if (currentUid) {
+      flushOfflinePresenceWithKeepalive(currentUid, token);
+    }
     await Promise.race([
-      cleanupDevicePushBeforeSignOut(currentUid),
+      Promise.allSettled([
+        cleanupDevicePushBeforeSignOut(currentUid),
+        currentUid ? updateUserPresenceStatus(currentUid, false) : Promise.resolve(false),
+      ]),
       new Promise<void>((resolve) => {
         setTimeout(resolve, 1500);
       }),

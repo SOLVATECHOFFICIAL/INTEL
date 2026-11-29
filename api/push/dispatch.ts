@@ -55,7 +55,7 @@ export default async function handler(
     .get();
 
   if (!notifSnap.exists) {
-    for (const delayMs of [150, 350]) {
+    for (const delayMs of [60, 160]) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
       notifSnap = await clients.db
         .collection('notifications')

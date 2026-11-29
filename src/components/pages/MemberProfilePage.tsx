@@ -31,7 +31,10 @@ import { buildProfileShareUrl } from '../../config/site';
 import { useFirebase } from '../../context/firebaseContext';
 import {
   fetchFollowDirectoryPage,
+  fetchFreshMemberPresenceSnapshot,
   fetchMemberProfileBundleByUsername,
+  subscribeMemberPresenceSnapshot,
+  subscribePresencePermissionBlocked,
   type CommunityPostWithAuthor,
   type MemberProfileBundle,
 } from '../../services/firestoreFoundation';
@@ -47,6 +50,7 @@ import {
   hydrateProfileSnapshot,
   saveProfileSessionSnapshot,
 } from '../../services/navigationStateCache';
+import { refreshPeopleProjections } from '../../services/searchDiscovery';
 import {
   deletePostCascading,
   fetchMyAnonymousHistory,
@@ -104,6 +108,11 @@ import {
   resolveEventLifecycle,
 } from '../../utils/events';
 import { formatCompactViewCount } from '../../utils/postViews';
+import {
+  formatUserPresenceStatus,
+  getCalibratedPresenceNowMs,
+  PRESENCE_SCAN_INTERVAL_MS,
+} from '../../utils/presence';
 import { ProfileBadgesRow } from '../RoleBadge';
 import { TikTokFollowButton } from '../TikTokFollowButton';
 import { GuestPromptCard } from '../auth/GuestPromptCard';
@@ -294,6 +303,10 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showGuestPrompt, setShowGuestPrompt] = useState(false);
+  const [presenceNowMs, setPresenceNowMs] = useState<number>(() =>
+    getCalibratedPresenceNowMs()
+  );
+  const [presenceBlocked, setPresenceBlocked] = useState(false);
 
   // Persist profile session snapshot per viewer
   useEffect(() => {
@@ -624,6 +637,92 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
     baseIntervalMs: 5000,
   });
 
+  const presenceTargetUid =
+    loadState === 'ready' && bundle ? bundle.targetUid : null;
+
+  useEffect(() => {
+    return subscribePresencePermissionBlocked(setPresenceBlocked);
+  }, []);
+
+  useEffect(() => {
+    if (!presenceTargetUid) return;
+    return subscribeMemberPresenceSnapshot(presenceTargetUid, (liveProjection) => {
+      if (!liveProjection) return;
+      setPresenceNowMs(getCalibratedPresenceNowMs());
+      setBundle((prev) =>
+        prev && prev.targetUid === presenceTargetUid
+          ? {
+              ...prev,
+              profile: {
+                ...prev.profile,
+                ...liveProjection,
+              },
+            }
+          : prev
+      );
+    });
+  }, [presenceTargetUid]);
+
+  // 2-second background presence scanner for viewed member profile & relative clock tick
+  const hasReadyBundle = loadState === 'ready' && Boolean(bundle);
+  useEffect(() => {
+    if (!hasReadyBundle) return;
+    let active = true;
+    let scanning = false;
+
+    const runPresenceScan = async () => {
+      if (!active) return;
+      setPresenceNowMs(getCalibratedPresenceNowMs());
+      if (
+        !presenceTargetUid ||
+        scanning ||
+        (typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden')
+      ) {
+        return;
+      }
+      scanning = true;
+      try {
+        const fresh = await fetchFreshMemberPresenceSnapshot(presenceTargetUid);
+        if (!active || !fresh) return;
+        setPresenceNowMs(getCalibratedPresenceNowMs());
+        setBundle((prev) => {
+          if (!prev || prev.targetUid !== presenceTargetUid) return prev;
+          const prevSeenMs = extractTimestampMs(prev.profile.lastSeenAt);
+          const nextSeenMs = extractTimestampMs(fresh.lastSeenAt);
+          if (
+            prev.profile.isOnline === fresh.isOnline &&
+            prev.profile.showOnlineStatus === fresh.showOnlineStatus &&
+            prevSeenMs === nextSeenMs
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            profile: {
+              ...prev.profile,
+              ...fresh,
+            },
+          };
+        });
+      } catch {
+        // Non-blocking background presence scan
+      } finally {
+        scanning = false;
+      }
+    };
+
+    void runPresenceScan();
+    const timer = window.setInterval(() => {
+      void runPresenceScan();
+    }, PRESENCE_SCAN_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [hasReadyBundle, presenceTargetUid]);
+
   const processedDeletedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -744,10 +843,23 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   const followModalLoading =
     followModalKind !== null && bundle !== null && followModalList === null;
 
-  // Keep own profile header synced immediately whenever viewerProfile updates via modal/menu
+  // Keep own profile header synced immediately whenever viewerProfile or live 2s presence scan updates
   const displayedProfile: PublicProfileProjection | null = bundle
     ? bundle.isOwnProfile && viewerProfile
-      ? toPublicProfileProjection(viewerProfile)
+      ? (() => {
+          const viewerProj = toPublicProfileProjection(viewerProfile);
+          const bundleSeenMs = extractTimestampMs(bundle.profile.lastSeenAt) ?? 0;
+          const viewerSeenMs = extractTimestampMs(viewerProj.lastSeenAt) ?? 0;
+          if (bundleSeenMs > viewerSeenMs) {
+            return {
+              ...viewerProj,
+              isOnline: bundle.profile.isOnline,
+              lastSeenAt: bundle.profile.lastSeenAt,
+              showOnlineStatus: bundle.profile.showOnlineStatus,
+            };
+          }
+          return viewerProj;
+        })()
       : bundle.profile
     : null;
 
@@ -873,6 +985,47 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
       active = false;
     };
   }, [followModalKind, followModalTargetUsername, followModalList]);
+
+  // 2-second background presence scanner while Followers / Following modal is open
+  const followModalListRef = useRef(followModalList);
+  useEffect(() => {
+    followModalListRef.current = followModalList;
+  }, [followModalList]);
+
+  useEffect(() => {
+    if (!followModalKind) return;
+    let active = true;
+    let scanning = false;
+
+    const timer = window.setInterval(() => {
+      const currentList = followModalListRef.current;
+      if (
+        !active ||
+        scanning ||
+        !currentList ||
+        currentList.length === 0 ||
+        (typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden')
+      ) {
+        return;
+      }
+      scanning = true;
+      void refreshPeopleProjections(currentList)
+        .then((res) => {
+          if (!active || !res.updatedAny) return;
+          setFollowModalList(res.items);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          scanning = false;
+        });
+    }, PRESENCE_SCAN_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [followModalKind]);
 
   const openFollowModal = (kind: 'followers' | 'following') => {
     setFollowModalList(null);
@@ -1223,6 +1376,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   }
 
   const profile = displayedProfile;
+  const presenceStatus = formatUserPresenceStatus(profile, presenceNowMs);
   const whatsappUrl =
     profile.showWhatsappPublicly && profile.publicWhatsapp
       ? buildWhatsAppChatUrl(profile.publicWhatsapp)
@@ -1859,9 +2013,39 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
               )}
             </div>
 
-            <p className="mt-0.5 text-sm font-medium text-slate-600 dark:text-slate-400">
-              @{profile.username}
-            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                @{profile.username}
+              </p>
+              {presenceStatus.state !== 'hidden' && (
+                <span
+                  data-testid="profile-presence-status"
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                    presenceStatus.state === 'online'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-2 w-2 rounded-full ${
+                      presenceStatus.state === 'online'
+                        ? 'bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.22)]'
+                        : 'bg-slate-400 dark:bg-slate-500'
+                    }`}
+                  />
+                  {presenceStatus.label}
+                </span>
+              )}
+            </div>
+            {bundle.isOwnProfile && presenceBlocked && (
+              <p
+                role="status"
+                className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+              >
+                Publish updated firestore.rules in Firebase Console to save live Online &amp; Last Seen status.
+              </p>
+            )}
 
             {/* TikTok-Inspired Stats Row: Following · Followers · Likes */}
             <div className="mt-4 flex flex-wrap items-center gap-6 border-y border-slate-100 py-3 text-sm dark:border-slate-800">
@@ -2644,6 +2828,34 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
                           <p className="truncate text-xs text-slate-600 dark:text-slate-400">
                             @{member.username}
                             {member.department ? ` · ${member.department}` : ''}
+                            {(() => {
+                              const rowPresence = formatUserPresenceStatus(
+                                member,
+                                presenceNowMs
+                              );
+                              if (rowPresence.state === 'hidden') return null;
+                              return (
+                                <span
+                                  className={`ml-1.5 inline-flex items-center gap-1 font-semibold ${
+                                    rowPresence.state === 'online'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className={`inline-block h-1.5 w-1.5 rounded-full ${
+                                      rowPresence.state === 'online'
+                                        ? 'bg-emerald-500'
+                                        : 'bg-slate-400 dark:bg-slate-500'
+                                    }`}
+                                  />
+                                  {rowPresence.state === 'online'
+                                    ? 'Online'
+                                    : rowPresence.label}
+                                </span>
+                              );
+                            })()}
                           </p>
                         </div>
                       </button>

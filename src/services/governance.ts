@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   query,
@@ -234,6 +235,68 @@ export async function fetchAdminMemberDirectory(
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.users);
   }
+}
+
+export async function refreshAdminMembersPresence(
+  members: readonly AdminManagedMember[],
+  maxScanCount = 30
+): Promise<{
+  items: AdminManagedMember[];
+  updatedAny: boolean;
+}> {
+  if (
+    members.length === 0 ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  ) {
+    return { items: [...members], updatedAny: false };
+  }
+
+  const targets = members.slice(0, maxScanCount);
+  const freshByUid = new Map<string, PublicUserProfile>();
+
+  await Promise.all(
+    targets.map(async (entry) => {
+      const uid = entry.profile.uid;
+      if (!isValidFirestoreId(uid)) return;
+      const userRef = doc(db, COLLECTION_NAMES.users, uid);
+      try {
+        let snap;
+        try {
+          snap = await getDocFromServer(userRef);
+        } catch {
+          snap = await getDoc(userRef);
+        }
+        if (snap.exists()) {
+          freshByUid.set(uid, snap.data() as PublicUserProfile);
+        }
+      } catch {
+        // Non-blocking background presence scan
+      }
+    })
+  );
+
+  let updatedAny = false;
+  const items = members.map((entry) => {
+    const fresh = freshByUid.get(entry.profile.uid);
+    if (!fresh) return entry;
+    const prevMs = extractTimestampMs(entry.profile.lastSeenAt);
+    const nextMs = extractTimestampMs(fresh.lastSeenAt);
+    if (
+      fresh.isOnline !== entry.profile.isOnline ||
+      fresh.showOnlineStatus !== entry.profile.showOnlineStatus ||
+      fresh.accountStatus !== entry.profile.accountStatus ||
+      prevMs !== nextMs
+    ) {
+      updatedAny = true;
+      return {
+        ...entry,
+        profile: fresh,
+      };
+    }
+    return entry;
+  });
+
+  return { items, updatedAny };
 }
 
 export async function assignMemberRoleAndBadgeAtomically(input: {

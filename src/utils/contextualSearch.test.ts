@@ -24,6 +24,7 @@ import {
   filterTrustedContacts,
   formatSearchUserError,
   sanitizeAnonymousPostForSearch,
+  sanitizePublicProfileProjection,
   scoreSearchFields,
   tokenizeSearchQuery,
   validateSearchQuery,
@@ -540,4 +541,36 @@ test('formatSearchUserError never exposes Firebase, Firestore, index, or interna
   assert.equal(formatted.toLowerCase().includes('firebase'), false);
   assert.equal(formatted.toLowerCase().includes('firestore'), false);
   assert.equal(formatted.toLowerCase().includes('index'), false);
+});
+
+test('sanitizePublicProfileProjection preserves online and lastSeenAt fields for visible members and hides them for hidden/opt-out accounts', () => {
+  const visible = sanitizePublicProfileProjection({
+    ...sampleProfiles[0],
+    isOnline: true,
+    lastSeenAt: 1_700_000_000_000,
+    showOnlineStatus: true,
+  });
+  assert.equal(visible.isOnline, true);
+  assert.equal(visible.lastSeenAt, 1_700_000_000_000);
+  assert.equal(visible.showOnlineStatus, true);
+
+  const optedOut = sanitizePublicProfileProjection({
+    ...sampleProfiles[0],
+    isOnline: true,
+    lastSeenAt: 1_700_000_000_000,
+    showOnlineStatus: false,
+  });
+  assert.equal(optedOut.showOnlineStatus, false);
+  assert.equal(optedOut.isOnline, undefined);
+  assert.equal(optedOut.lastSeenAt, undefined);
+
+  const hidden = sanitizePublicProfileProjection({
+    ...sampleProfiles[2],
+    isOnline: true,
+    lastSeenAt: 1_700_000_000_000,
+    showOnlineStatus: true,
+  });
+  assert.equal(hidden.showOnlineStatus, false);
+  assert.equal(hidden.isOnline, undefined);
+  assert.equal(hidden.lastSeenAt, undefined);
 });

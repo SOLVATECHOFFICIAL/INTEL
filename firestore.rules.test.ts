@@ -871,7 +871,10 @@ test('Official-Post-only polls, deduplicated votes, user WhatsApp/media toggles,
     rulesText.indexOf('match /users/{userId}'),
     rulesText.indexOf('match /privateUserData/{userId}')
   );
-  assert.match(usersBlock, /incoming\(\)\.showWhatsappPublicly is bool &&[\s\S]*affectedKeys\(\)\.hasOnly\(\['showWhatsappPublicly', 'updatedAt'\]\)/);
+  assert.match(
+    usersBlock,
+    /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['showWhatsappPublicly', 'showOnlineStatus'\]\) &&[\s\S]*affectedKeys\(\)\.hasOnly\(\['showWhatsappPublicly', 'showOnlineStatus', 'isOnline', 'lastSeenAt', 'updatedAt'\]\)/
+  );
   assert.match(usersBlock, /affectedKeys\(\)\.hasOnly\(\[\s*'photoUrl', 'coverUrl', 'photoImageId', 'coverImageId', 'updatedAt'\s*\]\)/);
 
   // 3. Partial updates on privateUserData/{userId} preserve underground badge lock and legacy uid guard
@@ -1083,3 +1086,22 @@ test('Supreme Admins can save reserved usernames and profile/media edits even wi
   );
 });
 
+test('User online/last-seen presence fields match blueprint and enforce request.time and underground admin exclusion', () => {
+  const userProps = blueprint.entities.PublicUserProfile.properties;
+  assert.ok('isOnline' in userProps);
+  assert.ok('lastSeenAt' in userProps);
+  assert.ok('showOnlineStatus' in userProps);
+
+  const usersBlock = rulesText.slice(
+    rulesText.indexOf('match /users/{userId}'),
+    rulesText.indexOf('match /privateUserData/{userId}')
+  );
+  assert.match(
+    usersBlock,
+    /!isUndergroundSupremeAdminEmail\(\) &&[\s\S]*incoming\(\)\.isOnline is bool &&[\s\S]*incoming\(\)\.lastSeenAt == request\.time &&[\s\S]*incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['isOnline', 'lastSeenAt', 'updatedAt'\]\)/
+  );
+  assert.match(
+    usersBlock,
+    /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['showWhatsappPublicly', 'showOnlineStatus'\]\)/
+  );
+});

@@ -41,6 +41,7 @@ import {
 import {
   fetchAdminMemberDirectory,
   fetchTrustedCircleDirectory,
+  refreshAdminMembersPresence,
   type AdminManagedMember,
 } from '../../services/governance';
 import type {
@@ -77,6 +78,7 @@ import {
   isUndergroundSupremeAdminUser,
   mapFirebaseAuthError,
 } from '../../utils/authValidation';
+import { PRESENCE_SCAN_INTERVAL_MS } from '../../utils/presence';
 import { ProfileBadgesRow, RoleBadge } from '../RoleBadge';
 import { AdminAuditLogTab } from '../admin/AdminAuditLogTab';
 import { AdminBadgesTab } from '../admin/AdminBadgesTab';
@@ -331,6 +333,52 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
     refreshToken,
     currentLoadKey,
   ]);
+
+  // 2-second background presence scan for Members & Badges tabs
+  const membersRef = React.useRef(members);
+  useEffect(() => {
+    membersRef.current = members;
+  }, [members]);
+
+  const memberPresenceScanActive =
+    hasAccess &&
+    (activeSection === 'members' || activeSection === 'badges') &&
+    members.length > 0;
+
+  useEffect(() => {
+    if (!memberPresenceScanActive) return;
+    let active = true;
+    let scanning = false;
+
+    const timer = window.setInterval(() => {
+      const currentMembers = membersRef.current;
+      if (
+        !active ||
+        scanning ||
+        currentMembers.length === 0 ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        (typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden')
+      ) {
+        return;
+      }
+      scanning = true;
+      void refreshAdminMembersPresence(currentMembers)
+        .then((res) => {
+          if (!active || !res.updatedAny) return;
+          setMembers(res.items);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          scanning = false;
+        });
+    }, PRESENCE_SCAN_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [memberPresenceScanActive]);
 
   if (!authReady) {
     return (

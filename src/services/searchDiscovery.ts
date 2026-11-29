@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -32,6 +33,7 @@ import {
 } from '../utils/authValidation';
 import {
   deduplicateByKey,
+  extractTimestampMs,
   filterAdminUpdates,
   filterAnonymousPosts,
   filterCampusEvents,
@@ -495,7 +497,13 @@ export async function refreshPeopleProjections(
         return;
       }
       try {
-        const snap = await getDoc(doc(db, COLLECTION_NAMES.users, uid));
+        const userRef = doc(db, COLLECTION_NAMES.users, uid);
+        let snap;
+        try {
+          snap = await getDocFromServer(userRef);
+        } catch {
+          snap = await getDoc(userRef);
+        }
         if (!snap.exists()) {
           removedUsernames.add(lower);
           return;
@@ -531,7 +539,11 @@ export async function refreshPeopleProjections(
         fresh.photoImageId !== member.photoImageId ||
         fresh.photoUrl !== member.photoUrl ||
         fresh.fullName !== member.fullName ||
-        fresh.badge !== member.badge
+        fresh.badge !== member.badge ||
+        fresh.isOnline !== member.isOnline ||
+        fresh.showOnlineStatus !== member.showOnlineStatus ||
+        extractTimestampMs(fresh.lastSeenAt) !==
+          extractTimestampMs(member.lastSeenAt)
       ) {
         updatedAny = true;
       }

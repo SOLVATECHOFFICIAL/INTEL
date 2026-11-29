@@ -100,17 +100,31 @@ function seoDevEndpointsPlugin(env: Record<string, string>): Plugin {
     middlewares: {
       use: (
         handler: (
-          req: { url?: string; headers?: Record<string, string | string[] | undefined> },
+          req: {
+            method?: string;
+            url?: string;
+            headers?: Record<string, string | string[] | undefined>;
+            [Symbol.asyncIterator]?: () => AsyncIterator<Uint8Array | string>;
+          },
           res: {
             statusCode: number;
             setHeader: (name: string, val: string) => void;
-            end: (body: string) => void;
+            end: (body?: string) => void;
           },
           next: () => void
         ) => void
       ) => void;
-    }
+    },
+    ssrLoadModule?: (id: string) => Promise<Record<string, unknown>>
   ) => {
+    const pushEndpoints: Record<string, string> = {
+      '/api/push/config': '/api/push/config.ts',
+      '/api/push/test': '/api/push/test.ts',
+      '/api/push/dispatch': '/api/push/dispatch.ts',
+      '/api/push/anonymous': '/api/push/anonymous.ts',
+      '/api/push/broadcast': '/api/push/broadcast.ts',
+    };
+
     middlewares.use((req, res, next) => {
       const pathname = req.url?.split('?')[0];
       if (pathname === '/sitemap.xml') {
@@ -138,20 +152,47 @@ function seoDevEndpointsPlugin(env: Record<string, string>): Plugin {
         res.end(buildLlmsTxt(origin));
         return;
       }
-      if (pathname === '/api/push/config') {
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
-        res.end(JSON.stringify(resolveLocalPushConfig(req.url, req.headers)));
-        return;
-      }
-      if (
-        pathname === '/api/push/test' ||
-        pathname === '/api/push/dispatch' ||
-        pathname === '/api/push/anonymous' ||
-        pathname === '/api/push/broadcast'
-      ) {
-        const method = (req as { method?: string }).method ?? 'GET';
+
+      const matchedPushModule = pathname ? pushEndpoints[pathname] : undefined;
+      if (matchedPushModule) {
+        syncEnvForCheck();
+        if (ssrLoadModule) {
+          void ssrLoadModule(matchedPushModule)
+            .then(async (mod) => {
+              const handler = mod?.default as
+                | ((
+                    req: unknown,
+                    res: unknown
+                  ) => Promise<void> | void)
+                | undefined;
+              if (typeof handler !== 'function') {
+                throw new Error('Missing push API handler export');
+              }
+              await handler(req, res);
+            })
+            .catch(() => {
+              res.statusCode = 500;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: 'Local push API handler failed to execute.',
+                })
+              );
+            });
+          return;
+        }
+
+        if (pathname === '/api/push/config') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(resolveLocalPushConfig(req.url, req.headers)));
+          return;
+        }
+
+        const method = req.method ?? 'GET';
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
         if (method !== 'POST') {
@@ -170,6 +211,7 @@ function seoDevEndpointsPlugin(env: Record<string, string>): Plugin {
         );
         return;
       }
+
       next();
     });
   };
@@ -177,7 +219,7 @@ function seoDevEndpointsPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'seo-dev-endpoints',
     configureServer(server) {
-      attachMiddleware(server.middlewares);
+      attachMiddleware(server.middlewares, (id) => server.ssrLoadModule(id));
     },
     configurePreviewServer(server) {
       attachMiddleware(server.middlewares);

@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Building2, MessageCircle, X } from 'lucide-react';
 import type { PublicProfileProjection, TrustedContact } from '../../../types/database';
 import { TRUSTED_CONTACT_CATEGORY_LABELS } from '../../../utils/followRelations';
 import { resolveTrustedContactWhatsappUrl } from '../../../utils/trustedDirectory';
+import {
+  formatUserPresenceStatus,
+  getCalibratedPresenceNowMs,
+  PRESENCE_SCAN_INTERVAL_MS,
+} from '../../../utils/presence';
 import { ProfileBadgesRow, RoleBadge } from '../../RoleBadge';
 import { TikTokFollowButton } from '../../TikTokFollowButton';
 import { AvatarMedia } from '../../media/FirestoreImage';
@@ -25,6 +30,24 @@ export const MemberDirectoryCard = React.memo(function MemberDirectoryCard({
   const isSelf =
     Boolean(viewerUsername) &&
     viewerUsername!.toLowerCase() === member.username.toLowerCase();
+  const [presenceNowMs, setPresenceNowMs] = useState<number>(() =>
+    getCalibratedPresenceNowMs()
+  );
+
+  useEffect(() => {
+    if (member.showOnlineStatus === false) return;
+    const timer = window.setInterval(() => {
+      if (
+        typeof document === 'undefined' ||
+        document.visibilityState !== 'hidden'
+      ) {
+        setPresenceNowMs(getCalibratedPresenceNowMs());
+      }
+    }, PRESENCE_SCAN_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [member.showOnlineStatus]);
+
+  const presence = formatUserPresenceStatus(member, presenceNowMs);
 
   return (
     <div className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 transition-colors hover:border-[#1E88E5]/60 hover:bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-sky-500/60 dark:hover:bg-slate-800/60">
@@ -58,7 +81,7 @@ export const MemberDirectoryCard = React.memo(function MemberDirectoryCard({
             {member.department ? ` · ${member.department}` : ''}
             {member.level ? ` · ${member.level}` : ''}
           </p>
-          <p className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
             {hydratingStats &&
             (member.followersCount ?? 0) === 0 &&
             (member.followingCount ?? 0) === 0 ? (
@@ -66,7 +89,7 @@ export const MemberDirectoryCard = React.memo(function MemberDirectoryCard({
                 Loading follower stats...
               </span>
             ) : (
-              <>
+              <span>
                 {member.followersCount} followers · {member.followingCount}{' '}
                 following
                 {hydratingStats && (
@@ -74,7 +97,26 @@ export const MemberDirectoryCard = React.memo(function MemberDirectoryCard({
                     · Updating...
                   </span>
                 )}
-              </>
+              </span>
+            )}
+            {presence.state !== 'hidden' && (
+              <span
+                className={`inline-flex items-center gap-1 font-semibold ${
+                  presence.state === 'online'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    presence.state === 'online'
+                      ? 'bg-emerald-500'
+                      : 'bg-slate-400 dark:bg-slate-500'
+                  }`}
+                />
+                {presence.label}
+              </span>
             )}
           </p>
         </div>

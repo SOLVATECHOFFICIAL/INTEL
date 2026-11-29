@@ -200,32 +200,6 @@ export async function claimPushDedupLock(
   }
 }
 
-async function computeUnreadNotificationCountForUser(
-  db: Firestore,
-  uid: string,
-  prefs?: Record<string, unknown> | null
-): Promise<number> {
-  try {
-    const unreadSnap = await db
-      .collection('notifications')
-      .where('recipientUid', '==', uid)
-      .where('isRead', '==', false)
-      .select('eventType')
-      .limit(1000)
-      .get();
-
-    let count = 0;
-    for (const docSnap of unreadSnap.docs) {
-      const eventType = String(docSnap.data()?.eventType ?? '');
-      if (isNotificationAllowedByRawPrefs(eventType, prefs)) {
-        count += 1;
-      }
-    }
-    return count;
-  } catch {
-    return 1;
-  }
-}
 
 interface StoredPushSub {
   id: string;
@@ -251,11 +225,37 @@ export async function deliverWebPushToRecipient(
     return { attempted: 0, delivered: 0, pruned: 0, failed: 0 };
   }
 
-  const privateSnap = await db
+  const unreadSnapPromise = db
+    .collection('notifications')
+    .where('recipientUid', '==', input.recipientUid)
+    .where('isRead', '==', false)
+    .select('eventType')
+    .limit(200)
+    .get()
+    .catch(() => null);
+
+  const subSnapPromise = input.preloadedSubscriptions
+    ? Promise.resolve(null)
+    : db
+        .collection('privateUserData')
+        .doc(input.recipientUid)
+        .collection('pushSubscriptions')
+        .limit(25)
+        .get()
+        .catch(() => null);
+
+  const privateSnapPromise = db
     .collection('privateUserData')
     .doc(input.recipientUid)
     .get()
     .catch(() => null);
+
+  const [privateSnap, subSnap, unreadSnap] = await Promise.all([
+    privateSnapPromise,
+    subSnapPromise,
+    unreadSnapPromise,
+  ]);
+
   const prefs =
     (privateSnap?.data()?.notificationPrefs as Record<string, unknown> | undefined) ??
     null;
@@ -266,14 +266,7 @@ export async function deliverWebPushToRecipient(
 
   let subscriptions = input.preloadedSubscriptions;
   if (!subscriptions) {
-    const subSnap = await db
-      .collection('privateUserData')
-      .doc(input.recipientUid)
-      .collection('pushSubscriptions')
-      .limit(25)
-      .get();
-
-    subscriptions = subSnap.docs.map((docSnap) => {
+    subscriptions = (subSnap?.docs ?? []).map((docSnap) => {
       const data = docSnap.data() ?? {};
       return {
         id: docSnap.id,
@@ -322,11 +315,16 @@ export async function deliverWebPushToRecipient(
     return { attempted: 0, delivered: 0, pruned: 0, failed: 0 };
   }
 
-  const unreadCount = await computeUnreadNotificationCountForUser(
-    db,
-    input.recipientUid,
-    prefs
-  );
+  let unreadCount = 1;
+  if (unreadSnap) {
+    unreadCount = 0;
+    for (const docSnap of unreadSnap.docs) {
+      const eventType = String(docSnap.data()?.eventType ?? '');
+      if (isNotificationAllowedByRawPrefs(eventType, prefs)) {
+        unreadCount += 1;
+      }
+    }
+  }
 
   const clientPayload = sanitizePushPayloadForClient({
     notificationId: input.notificationId,

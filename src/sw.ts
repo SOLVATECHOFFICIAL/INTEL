@@ -26,6 +26,9 @@ interface SwWindowClient {
 }
 
 interface SwRegistration {
+  getNotifications?: (filter?: {
+    tag?: string;
+  }) => Promise<Array<{ tag?: string; close?: () => void }>>;
   showNotification: (
     title: string,
     options?: {
@@ -317,16 +320,23 @@ sw.addEventListener('push', (rawEvent: unknown) => {
     }
   })();
 
-  const notificationPromise = Promise.all([
-    applyAppBadgeSafely(normalized.unreadCount),
-    notifyClientsPromise,
-    sw.registration.showNotification(normalized.title, {
+  const displayPromise = (async () => {
+    const existingForTag =
+      normalized.tag && typeof sw.registration.getNotifications === 'function'
+        ? await sw.registration
+            .getNotifications({ tag: normalized.tag })
+            .catch(() => [])
+        : [];
+    const alreadyDisplayed = existingForTag.length > 0;
+
+    await sw.registration.showNotification(normalized.title, {
       body: normalized.body,
       icon: normalized.icon,
       badge: normalized.badge,
-      ...(normalized.tag ? { tag: normalized.tag, renotify: true } : { renotify: true }),
-      silent: false,
-      vibrate: [200, 90, 200],
+      ...(normalized.tag ? { tag: normalized.tag } : {}),
+      renotify: !alreadyDisplayed,
+      silent: alreadyDisplayed,
+      ...(alreadyDisplayed ? {} : { vibrate: [200, 90, 200] }),
       timestamp: Date.now(),
       requireInteraction: false,
       data: {
@@ -334,7 +344,13 @@ sw.addEventListener('push', (rawEvent: unknown) => {
         notificationId: normalized.notificationId,
         eventType: normalized.eventType,
       },
-    }),
+    });
+  })();
+
+  const notificationPromise = Promise.all([
+    applyAppBadgeSafely(normalized.unreadCount),
+    notifyClientsPromise,
+    displayPromise,
   ]);
 
   event.waitUntil(notificationPromise);

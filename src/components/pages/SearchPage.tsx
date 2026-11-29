@@ -74,6 +74,7 @@ import { EVENT_CATEGORIES } from '../../utils/events';
 import { TRUSTED_CONTACT_CATEGORY_LABELS } from '../../utils/followRelations';
 import { OPPORTUNITY_CATEGORIES } from '../../utils/opportunities';
 import { computeOptimisticReactionToggle } from '../../utils/optimisticInteractions';
+import { PRESENCE_SCAN_INTERVAL_MS } from '../../utils/presence';
 import { SectionIcon } from '../SectionIcon';
 import { GuestPromptCard } from '../auth/GuestPromptCard';
 import { AvatarMedia } from '../media/FirestoreImage';
@@ -818,6 +819,84 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     }, 280);
     return () => window.clearTimeout(timer);
   }, [queryText, activeScope, runSearch]);
+
+  // 2-second background presence scanner for people search results
+  const bundleRef = useRef(bundle);
+  useEffect(() => {
+    bundleRef.current = bundle;
+  }, [bundle]);
+
+  const activeBundleKey = bundle?.normalizedQuery ?? null;
+  const activePeopleCount = bundle?.people.items.length ?? 0;
+
+  useEffect(() => {
+    if (!activeBundleKey || activePeopleCount === 0) return;
+    let active = true;
+    let scanning = false;
+
+    const timer = window.setInterval(() => {
+      const current = bundleRef.current;
+      if (
+        !active ||
+        scanning ||
+        !current ||
+        current.people.items.length === 0 ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        (typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden')
+      ) {
+        return;
+      }
+      scanning = true;
+      const reqId = activeRequestIdRef.current;
+      void refreshPeopleProjections(current.people.items)
+        .then((refreshed) => {
+          if (!active || reqId !== activeRequestIdRef.current) return;
+          if (!refreshed.updatedAny) return;
+          mergeMembersIntoSuggestionSeed(refreshed.items);
+          const latestSeed = getCachedSuggestionSeedSnapshot();
+          if (latestSeed) {
+            setSuggestionSeed(latestSeed);
+          }
+          setBundle((prev) => {
+            if (
+              !prev ||
+              prev.normalizedQuery.toLowerCase() !==
+                current.normalizedQuery.toLowerCase()
+            ) {
+              return prev;
+            }
+            const nextSellers = new Map(prev.marketplaceSellers);
+            if (refreshed.removedUsernames.size > 0) {
+              nextSellers.forEach((seller, uid) => {
+                if (
+                  refreshed.removedUsernames.has(seller.username.toLowerCase())
+                ) {
+                  nextSellers.delete(uid);
+                }
+              });
+            }
+            return {
+              ...prev,
+              people: {
+                ...prev.people,
+                items: refreshed.items,
+              },
+              marketplaceSellers: nextSellers,
+            };
+          });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          scanning = false;
+        });
+    }, PRESENCE_SCAN_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeBundleKey, activePeopleCount]);
 
   const handleQueryInputChange = (value: string) => {
     setQueryText(value);

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bell,
   CheckCircle2,
+  Clock,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -182,6 +183,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
 
   // Section C: Privacy toggle state
   const [togglingWhatsapp, setTogglingWhatsapp] = useState(false);
+  const [togglingPresence, setTogglingPresence] = useState(false);
   const isUndergroundAdmin = isUndergroundSupremeAdminUser(user);
   const isProtectedAdmin = isDesignatedSupremeAdminUser(user);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
@@ -392,6 +394,36 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       );
     } finally {
       setTogglingWhatsapp(false);
+    }
+  };
+
+  const handleToggleOnlineStatus = async () => {
+    if (!user || !profile || isSuspended || togglingPresence || isUndergroundAdmin) {
+      return;
+    }
+    setTogglingPresence(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const nextShow = !(profile.showOnlineStatus ?? true);
+      await updateMemberPrivacySettings(user.uid, {
+        showOnlineStatus: nextShow,
+      });
+      await refreshAccountState();
+      setStatusMessage(
+        nextShow
+          ? 'Online and last seen status is now visible on your profile.'
+          : 'Online and last seen status is now hidden from your profile.'
+      );
+    } catch (error) {
+      setErrorMessage(
+        formatFirestoreOrAppError(
+          error,
+          'Unable to update your online visibility setting right now.'
+        )
+      );
+    } finally {
+      setTogglingPresence(false);
     }
   };
 
@@ -933,7 +965,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                   Preferences &amp; Privacy
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Choose your theme, notifications, feed interests, and WhatsApp visibility.
+                  Choose your theme, notifications, feed interests, and profile visibility.
                 </p>
               </div>
 
@@ -1023,6 +1055,56 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                     </a>
                   )}
                 </div>
+
+                {!isUndergroundAdmin && (
+                  <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                      <div>
+                        <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#0B1A2E] dark:text-slate-100">
+                          <Clock
+                            className="h-4 w-4 text-[#1E88E5]"
+                            aria-hidden="true"
+                          />
+                          Online &amp; Last Seen Status
+                        </h3>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                          Show when you are online now or when you were last active on your profile.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={profile ? (profile.showOnlineStatus ?? true) : true}
+                        aria-label="Show online and last seen status on profile"
+                        data-testid="toggle-online-status"
+                        disabled={!profile || isSuspended || togglingPresence}
+                        onClick={() => void handleToggleOnlineStatus()}
+                        className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                          (profile?.showOnlineStatus ?? true)
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:border-emerald-600/50 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {togglingPresence ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className={`inline-block h-2.5 w-2.5 rounded-full ${
+                              (profile?.showOnlineStatus ?? true)
+                                ? 'bg-emerald-500'
+                                : 'bg-slate-400'
+                            }`}
+                          />
+                        )}
+                        {(profile?.showOnlineStatus ?? true)
+                          ? 'Visible on Profile'
+                          : 'Hidden on Profile'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {isUndergroundAdmin && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/70">

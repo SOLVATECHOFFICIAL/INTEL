@@ -29,6 +29,9 @@
         "isHiddenFromDirectory": { "type": "boolean" },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
+        "isOnline": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "showOnlineStatus": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

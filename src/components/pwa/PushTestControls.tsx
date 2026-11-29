@@ -77,7 +77,7 @@ export const PushTestControls: React.FC<PushTestControlsProps> = ({
           <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
             {vapidConfigured
               ? 'Send a quick test alert or a 3-alert delayed stack to check your device notification bar.'
-              : 'Notification permission is on. Local alert preview works now; background push requires server keys.'}
+              : 'Notification permission is on for in-app previews. Closed-browser Web Push requires server VAPID & Firebase Admin keys.'}
           </p>
         </div>
 

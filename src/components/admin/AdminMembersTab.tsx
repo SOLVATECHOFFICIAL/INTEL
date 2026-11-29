@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Award,
   Ban,
@@ -13,6 +13,7 @@ import {
   fetchMemberDetailsForAdmin,
   type AdminMemberDetailsBundle,
 } from '../../services/adminDashboard';
+import { subscribePresencePermissionBlocked } from '../../services/firestoreFoundation';
 import {
   toggleMemberAccountSuspensionAtomically,
   type AdminManagedMember,
@@ -25,6 +26,12 @@ import {
 import { formatAdminAuditActionLabel } from '../../utils/adminPermissions';
 import { formatFirestoreOrAppError } from '../../utils/authValidation';
 import { extractTimestampMs } from '../../utils/contextualSearch';
+import {
+  formatUserPresenceStatus,
+  getCalibratedPresenceNowMs,
+  isUserCurrentlyOnline,
+  PRESENCE_SCAN_INTERVAL_MS,
+} from '../../utils/presence';
 import { ProfileBadgesRow } from '../RoleBadge';
 import { AvatarMedia } from '../media/FirestoreImage';
 import { SectionRibbon } from '../shared/SectionRibbon';
@@ -67,9 +74,9 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
   onError,
   onReload,
 }) => {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>(
-    'all'
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'online' | 'allowed' | 'suspended'
+  >('all');
   const [reasonNote, setReasonNote] = useState('');
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<AdminManagedMember | null>(
@@ -80,9 +87,32 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [selectedDetails, setSelectedDetails] =
     useState<AdminMemberDetailsBundle | null>(null);
+  const [presenceNowMs, setPresenceNowMs] = useState<number>(() =>
+    getCalibratedPresenceNowMs()
+  );
+  const [presenceBlocked, setPresenceBlocked] = useState(false);
+
+  useEffect(() => {
+    return subscribePresencePermissionBlocked(setPresenceBlocked);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (
+        typeof document === 'undefined' ||
+        document.visibilityState !== 'hidden'
+      ) {
+        setPresenceNowMs(getCalibratedPresenceNowMs());
+      }
+    }, PRESENCE_SCAN_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const filteredMembers = members.filter((entry) => {
-    if (statusFilter === 'active') {
+    if (statusFilter === 'online') {
+      return isUserCurrentlyOnline(entry.profile, presenceNowMs);
+    }
+    if (statusFilter === 'allowed') {
       return entry.profile.accountStatus === 'active';
     }
     if (statusFilter === 'suspended') {
@@ -149,6 +179,17 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
 
   return (
     <div className="space-y-4">
+      {presenceBlocked && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          Firestore blocked a live presence write. Publish the latest{' '}
+          <span className="font-mono font-semibold">firestore.rules</span> in
+          Firebase Console so signed-in members save real-time Online &amp; Last
+          Seen timestamps.
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         <div>
           <label
@@ -197,15 +238,18 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
           </span>
           <div className="mt-1">
             <SectionRibbon
-              ariaLabel="Filter members by status"
+              ariaLabel="Filter members by presence or account status"
               variant="sublist"
               activeId={statusFilter}
               onChange={(id) =>
-                setStatusFilter(id as 'all' | 'active' | 'suspended')
+                setStatusFilter(
+                  id as 'all' | 'online' | 'allowed' | 'suspended'
+                )
               }
               items={[
                 { id: 'all', label: 'All' },
-                { id: 'active', label: 'Active' },
+                { id: 'online', label: 'Online now' },
+                { id: 'allowed', label: 'Good standing' },
                 { id: 'suspended', label: 'Suspended' },
               ]}
             />
@@ -240,6 +284,8 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
               profile.uid
             );
 
+            const rowPresence = formatUserPresenceStatus(profile, presenceNowMs);
+
             return (
               <div
                 key={profile.uid}
@@ -260,13 +306,9 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
                         {profile.fullName}
                       </span>
                       <ProfileBadgesRow profile={profile} size="xs" />
-                      {profile.accountStatus === 'suspended' ? (
+                      {profile.accountStatus === 'suspended' && (
                         <span className="rounded-md bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-800 dark:bg-red-950/60 dark:text-red-300">
                           Suspended
-                        </span>
-                      ) : (
-                        <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
-                          Active
                         </span>
                       )}
                       {isSelf && (
@@ -283,10 +325,31 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
                       {profile.department ? ` · ${profile.department}` : ''}
                       {profile.level ? ` · ${profile.level}` : ''}
                     </p>
-                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      Joined {formatDateLabel(profile.createdAt)} · Role:{' '}
-                      <span className="font-semibold uppercase">
-                        {effectiveRole}
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span
+                        className={`inline-flex items-center gap-1 font-semibold ${
+                          rowPresence.state === 'online'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            rowPresence.state === 'online'
+                              ? 'bg-emerald-500'
+                              : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                        />
+                        {rowPresence.state === 'hidden'
+                          ? 'Presence hidden'
+                          : rowPresence.label}
+                      </span>
+                      <span>
+                        · Joined {formatDateLabel(profile.createdAt)} · Role:{' '}
+                        <span className="font-semibold uppercase">
+                          {effectiveRole}
+                        </span>
                       </span>
                     </p>
                   </div>
@@ -403,18 +466,36 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
                       @{selectedDetails.profile.username} · ID:{' '}
                       {selectedDetails.profile.memberId}
                     </p>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      Status:{' '}
-                      <strong
-                        className={
-                          selectedDetails.profile.accountStatus === 'suspended'
-                            ? 'text-red-700 dark:text-red-400'
-                            : 'text-emerald-700 dark:text-emerald-400'
-                        }
-                      >
-                        {selectedDetails.profile.accountStatus.toUpperCase()}
-                      </strong>{' '}
-                      · Joined {formatDateLabel(selectedDetails.profile.createdAt)}
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span>
+                        Account:{' '}
+                        <strong
+                          className={
+                            selectedDetails.profile.accountStatus === 'suspended'
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-slate-700 dark:text-slate-200'
+                          }
+                        >
+                          {selectedDetails.profile.accountStatus === 'suspended'
+                            ? 'Suspended'
+                            : 'Good standing'}
+                        </strong>
+                      </span>
+                      <span>
+                        ·{' '}
+                        {(() => {
+                          const detailPresence = formatUserPresenceStatus(
+                            selectedDetails.profile,
+                            presenceNowMs
+                          );
+                          return detailPresence.state === 'hidden'
+                            ? 'Presence hidden'
+                            : detailPresence.label;
+                        })()}
+                      </span>
+                      <span>
+                        · Joined {formatDateLabel(selectedDetails.profile.createdAt)}
+                      </span>
                     </p>
                   </div>
                 </div>

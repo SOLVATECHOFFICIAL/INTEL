@@ -308,6 +308,9 @@ export interface PublicUserProfile {
   isHiddenFromDirectory: boolean;
   followersCount: number;
   followingCount: number;
+  isOnline?: boolean;
+  lastSeenAt?: unknown;
+  showOnlineStatus?: boolean;
   createdAt: unknown;
   updatedAt: unknown;
 }
@@ -335,6 +338,9 @@ export interface PublicProfileProjection {
   accountStatus: AccountStatus;
   followersCount: number;
   followingCount: number;
+  isOnline?: boolean;
+  lastSeenAt?: unknown;
+  showOnlineStatus?: boolean;
   createdAt: unknown;
 }
 

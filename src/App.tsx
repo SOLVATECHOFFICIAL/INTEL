@@ -12,8 +12,11 @@ import { SectionSidebar } from './components/SectionSidebar';
 import { SectionWorkspace } from './components/SectionWorkspace';
 import { useFirebase } from './context/firebaseContext';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
+import { useUserPresence } from './hooks/useUserPresence';
+import { subscribePresencePermissionBlocked } from './services/firestoreFoundation';
 import { verifyStoredPushSubscriptionForUser } from './services/webPush';
 import { getCanonicalProductionOrigin } from './config/site';
+import { isUndergroundSupremeAdminUser } from './utils/authValidation';
 import { resolveNotificationDestination } from './utils/notifications';
 import { parseNotificationTargetUrl } from './utils/pwa';
 import {
@@ -131,6 +134,7 @@ export function App() {
   const {
     authReady,
     user,
+    profile,
     isSuspended,
     foregroundNotificationToast,
     dismissForegroundNotificationToast,
@@ -202,6 +206,18 @@ export function App() {
   const lastSearchQueryRef = useRef<string | null>(initialDest.searchQuery);
   const pendingInitialNotifIdRef = useRef<string | null>(initialParsed.notifId);
   const [canGoBack, setCanGoBack] = useState(false);
+  const [presencePermissionBlocked, setPresencePermissionBlocked] =
+    useState(false);
+  const [dismissedPresenceAlert, setDismissedPresenceAlert] = useState(false);
+
+  useEffect(() => {
+    return subscribePresencePermissionBlocked((blocked) => {
+      setPresencePermissionBlocked(blocked);
+      if (!blocked) {
+        setDismissedPresenceAlert(false);
+      }
+    });
+  }, []);
 
   const syncCanGoBack = useCallback((stack: NavigationStackState) => {
     setCanGoBack(canGoBackHistory(stack));
@@ -211,6 +227,15 @@ export function App() {
     const metadata = resolvePageSeoMetadata(navDest, getCanonicalProductionOrigin());
     applyDocumentSeoMetadata(metadata);
   }, [navDest]);
+
+  useUserPresence({
+    uid: user?.uid ?? null,
+    isEnabled: Boolean(authReady && user && profile),
+    isUndergroundAdmin: isUndergroundSupremeAdminUser(user),
+    isSuspended,
+    showOnlineStatus: profile?.showOnlineStatus,
+    activeRouteKey: `${activeRoute}:${profileUsername ?? ''}:${selectedPostId ?? ''}:${selectedListingId ?? ''}:${selectedEventId ?? ''}:${selectedOpportunityId ?? ''}`,
+  });
 
   const scheduleScrollRestore = useCallback((targetScrollY: number) => {
     if (cancelScrollRestoreRef.current) {
@@ -1189,6 +1214,37 @@ export function App() {
             </div>
           ) : null}
 
+          {showSidebar &&
+            presencePermissionBlocked &&
+            !dismissedPresenceAlert && (
+              <div
+                role="alert"
+                data-testid="presence-permission-blocked-banner"
+                className="flex items-start justify-between gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200 sm:text-sm"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Live Online / Last Seen status is blocked by your live
+                    Firebase Firestore Rules. Paste and publish the updated{' '}
+                    <span className="font-mono">firestore.rules</span> in
+                    Firebase Console so your online status saves immediately.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDismissedPresenceAlert(true)}
+                  aria-label="Dismiss presence permission notice"
+                  className="rounded p-1 text-amber-800 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/50"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
           {showBackToSearchBanner && recentSearchEntry && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
               <button
@@ -1259,7 +1315,7 @@ export function App() {
           role="status"
           aria-live="polite"
           data-testid="foreground-notification-toast"
-          className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-50 w-[min(calc(100vw-2rem),24rem)] rounded-2xl border border-[#1E88E5]/30 bg-white p-3.5 shadow-2xl dark:border-sky-500/30 dark:bg-slate-900 sm:right-6 sm:bottom-6"
+          className="fixed inset-x-3 top-[calc(0.75rem+env(safe-area-inset-top))] z-[60] mx-auto w-auto max-w-md rounded-2xl border border-[#1E88E5]/35 bg-white/95 p-3.5 shadow-2xl backdrop-blur-md dark:border-sky-500/35 dark:bg-slate-900/95 sm:inset-x-auto sm:top-auto sm:right-6 sm:bottom-6 sm:w-[24rem]"
         >
           <div className="flex items-start gap-3">
             <button

@@ -72,7 +72,10 @@ export const WebPushNotificationButton: React.FC<
   );
 
   useEffect(() => {
-    if (status !== 'server_unconfigured' || variant === 'compact') {
+    if (
+      variant === 'compact' ||
+      (status !== 'server_unconfigured' && vapidConfigured !== false)
+    ) {
       return;
     }
     let active = true;
@@ -84,7 +87,7 @@ export const WebPushNotificationButton: React.FC<
     return () => {
       active = false;
     };
-  }, [status, variant]);
+  }, [status, vapidConfigured, variant]);
 
   if (dismissible && dismissed) {
     return null;
@@ -223,12 +226,11 @@ export const WebPushNotificationButton: React.FC<
           <div>
             <p className="font-semibold">
               {permission === 'granted'
-                ? 'Browser Alerts Allowed — Awaiting Server Push Keys'
-                : 'Device push alerts await server setup'}
+                ? 'Browser Permission On — Closed-Browser Push Needs Server Keys'
+                : 'Closed-browser push awaits server setup'}
             </p>
             <p className="mt-0.5 leading-relaxed text-amber-900/90 dark:text-amber-200/90">
-              In-app alerts are active. Background push activates once server
-              push keys are configured.
+              Alerts show while the app is open. Notifications when Chrome is closed require configuring server Web Push keys on your deployment.
             </p>
             {diagnostics && diagnostics.missingItems.length > 0 && (
               <p className="mt-1 text-[11px] font-medium text-amber-950 dark:text-amber-200">
@@ -352,8 +354,10 @@ export const WebPushNotificationButton: React.FC<
             </p>
             {showVapidPendingHint && !errorMessage && (
               <p className="mt-1 text-[11px] text-amber-800 dark:text-amber-300">
-                Server push keys are not set yet; you can still enable browser
-                permission now.
+                Browser permission can be enabled now; closed-Chrome push also needs server env keys
+                {diagnostics && diagnostics.missingItems.length > 0
+                  ? ` (${diagnostics.missingItems.join(', ')})`
+                  : ''}.
               </p>
             )}
             {errorMessage && (

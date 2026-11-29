@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   serverTimestamp,
   setDoc,
@@ -33,9 +34,19 @@ import {
 
 let cachedServerVapidKey: string | null | undefined;
 let cachedVapidNullUntilMs = 0;
-const VAPID_NULL_CACHE_TTL_MS = 15_000;
+const VAPID_NULL_CACHE_TTL_MS = 5_000;
 const PUSH_ENDPOINT_MARKER_PREFIX = 'lasued_intel_push_synced_';
 const PUSH_OPT_OUT_KEY_PREFIX = 'lasued_intel_push_opt_out_';
+const sessionVerifiedPushEndpoints = new Map<string, string>();
+let attachedOnlineListener = false;
+
+function ensureOnlineCacheResetListener(): void {
+  if (attachedOnlineListener || typeof window === 'undefined') return;
+  attachedOnlineListener = true;
+  window.addEventListener('online', () => {
+    clearCachedVapidKey();
+  });
+}
 
 export interface ServerPushDiagnostics {
   configured: boolean;
@@ -79,6 +90,7 @@ function extractSubscriptionKeys(sub: PushSubscription): {
 }
 
 export async function fetchConfiguredVapidPublicKey(): Promise<string | null> {
+  ensureOnlineCacheResetListener();
   if (typeof cachedServerVapidKey === 'string') {
     return cachedServerVapidKey;
   }
@@ -240,7 +252,7 @@ export function writeDevicePushOptOut(
 }
 
 async function waitForActiveServiceWorker(
-  timeoutMs = 3000
+  timeoutMs = 8000
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
@@ -248,16 +260,18 @@ async function waitForActiveServiceWorker(
   const direct =
     (await navigator.serviceWorker.getRegistration('/').catch(() => undefined)) ??
     (await navigator.serviceWorker.getRegistration().catch(() => undefined));
-  if (direct) return direct;
+  if (direct?.active) return direct;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
+    const readyReg = await Promise.race([
       navigator.serviceWorker.ready,
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);
       }),
     ]);
+    if (readyReg?.active) return readyReg;
+    return direct ?? readyReg ?? null;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -317,7 +331,9 @@ export async function savePushSubscriptionForUser(
       ? navigator.platform.slice(0, 64)
       : undefined;
 
-  const existingSnap = await getDoc(subRef).catch(() => null);
+  const existingSnap = await getDocFromServer(subRef)
+    .catch(() => getDoc(subRef))
+    .catch(() => null);
   const basePayload: {
     id: string;
     uid: string;
@@ -341,7 +357,22 @@ export async function savePushSubscriptionForUser(
   if (platform) basePayload.platform = platform;
 
   if (existingSnap?.exists()) {
-    await updateDoc(subRef, basePayload);
+    try {
+      await updateDoc(subRef, basePayload);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code.includes('not-found')) {
+        await setDoc(subRef, {
+          ...basePayload,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        throw err;
+      }
+    }
   } else {
     await setDoc(subRef, {
       ...basePayload,
@@ -349,6 +380,7 @@ export async function savePushSubscriptionForUser(
     });
   }
 
+  sessionVerifiedPushEndpoints.set(uid, endpoint);
   writeSyncedPushMarker(uid, endpoint);
 
   return {
@@ -410,26 +442,26 @@ export async function verifyStoredPushSubscriptionForUser(
   const { endpoint } = extractSubscriptionKeys(sub);
   if (!isValidHttpsPushEndpoint(endpoint)) return false;
 
-  if (readSyncedPushMarker(uid) === endpoint) {
+  if (sessionVerifiedPushEndpoints.get(uid) === endpoint) {
     return true;
   }
 
   try {
     const subId = await computeDeterministicPushSubscriptionId(endpoint);
-    const snap = await getDoc(
-      doc(
-        db,
-        COLLECTION_NAMES.privateUserData,
-        uid,
-        SUBCOLLECTION_NAMES.pushSubscriptions,
-        subId
-      )
+    const subRef = doc(
+      db,
+      COLLECTION_NAMES.privateUserData,
+      uid,
+      SUBCOLLECTION_NAMES.pushSubscriptions,
+      subId
     );
-    if (snap.exists()) {
+    const snap = await getDocFromServer(subRef).catch(() => getDoc(subRef));
+    if (snap.exists() && snap.data()?.endpoint === endpoint) {
+      sessionVerifiedPushEndpoints.set(uid, endpoint);
       writeSyncedPushMarker(uid, endpoint);
       return true;
     }
-    // Browser rotated/renewed its PushSubscription endpoint under granted permission; re-save safely
+    // Subscription doc was missing on server or endpoint rotated; persist cleanly
     await savePushSubscriptionForUser(uid, sub);
     return true;
   } catch {
@@ -456,7 +488,7 @@ export async function subscribeDeviceToWebPush(
     );
   }
 
-  const registration = await waitForActiveServiceWorker(4000);
+  const registration = await waitForActiveServiceWorker(8000);
 
   if (!registration?.pushManager) {
     throw new Error(
@@ -514,6 +546,7 @@ export async function disableCurrentDevicePushSubscription(
   const endpoint = sub ? extractSubscriptionKeys(sub).endpoint : null;
 
   if (uid && isValidFirestoreId(uid)) {
+    sessionVerifiedPushEndpoints.delete(uid);
     writeSyncedPushMarker(uid, null);
     if (options?.markOptedOut) {
       writeDevicePushOptOut(uid, true);
@@ -577,6 +610,7 @@ export async function deleteAllOwnPushSubscriptionsDocs(
     );
     const snap = await getDocs(colRef);
     await Promise.allSettled(snap.docs.map((item) => deleteDoc(item.ref)));
+    sessionVerifiedPushEndpoints.delete(uid);
     writeSyncedPushMarker(uid, null);
   } catch {
     // Non-blocking
@@ -808,46 +842,11 @@ export async function dispatchLocalAllowedNotificationsBatch(
 
   if (allowedItems.length === 0) return 0;
 
-  const vapidKey = await fetchConfiguredVapidPublicKey().catch(() => null);
-  const activeSub = vapidKey
-    ? await getActiveBrowserPushSubscription().catch(() => null)
-    : null;
-  const serverPushActive = Boolean(vapidKey && activeSub);
-
-  // Give active Web Push ~1600ms to arrive via the Service Worker so we never double-notify,
-  // while still guaranteeing a local tray notification if server dispatch failed or wasn't sent.
-  const immediateItems = serverPushActive
-    ? allowedItems.filter((item) => item.id.startsWith('anon_lcnt_'))
-    : allowedItems;
-  const fallbackCandidates = serverPushActive
-    ? allowedItems.filter((item) => !item.id.startsWith('anon_lcnt_'))
-    : [];
-
-  let toShow = immediateItems;
-  if (fallbackCandidates.length > 0) {
-    await new Promise((resolve) => window.setTimeout(resolve, 1600));
-    if (readDevicePushOptOut(options.uid) || Notification.permission !== 'granted') {
-      return 0;
-    }
-    const missedByServerPush = fallbackCandidates.filter((item) => {
-      const isAnon =
-        item.eventType === 'anonymous_reply' ||
-        item.eventType === 'anonymous_reaction';
-      const tag = isAnon
-        ? `anon_${item.id.slice(0, 48)}`
-        : `notif_${item.id.slice(0, 60)}`;
-      return !hasReceivedServerPushForItem(item, tag);
-    });
-    toShow = [...immediateItems, ...missedByServerPush];
-  }
-
-  if (toShow.length === 0) return 0;
-
-  const registration = await waitForActiveServiceWorker(2000).catch(() => null);
+  const registration = await waitForActiveServiceWorker(1500).catch(() => null);
   let shown = 0;
 
-  for (let i = 0; i < toShow.length; i += 1) {
-    const item = toShow[i];
+  for (let i = 0; i < allowedItems.length; i += 1) {
+    const item = allowedItems[i];
     const isAnon =
       item.eventType === 'anonymous_reply' ||
       item.eventType === 'anonymous_reaction';
@@ -856,6 +855,13 @@ export async function dispatchLocalAllowedNotificationsBatch(
       : `notif_${item.id.slice(0, 60)}`;
     if (deliveredLocalAlertTags.has(tag) || hasReceivedServerPushForItem(item, tag)) {
       continue;
+    }
+    if (registration && typeof registration.getNotifications === 'function') {
+      const existing = await registration.getNotifications({ tag }).catch(() => []);
+      if (existing.length > 0) {
+        addBoundedPushMarker(deliveredLocalAlertTags, tag);
+        continue;
+      }
     }
     addBoundedPushMarker(deliveredLocalAlertTags, tag);
 
@@ -895,8 +901,8 @@ export async function dispatchLocalAllowedNotificationsBatch(
       // Continue delivering remaining notifications in the batch
     }
 
-    if (i < toShow.length - 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 40));
+    if (i < allowedItems.length - 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 25));
     }
   }
 

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -18,12 +19,14 @@ import {
   type DocumentData,
   type QueryDocumentSnapshot,
   type Unsubscribe,
+  type UpdateData,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import {
   auth,
   db,
   ensureVerifiedEmailTokenClaim,
+  FIREBASE_RUNTIME_INFO,
   handleFirestoreError,
   OperationType,
   refreshAuthSessionToken,
@@ -114,6 +117,11 @@ import {
 } from '../utils/notifications';
 import type { FeedTabId } from '../types/platform';
 import {
+  buildFirestoreOfflinePresenceCommitRequest,
+  setPresenceServerClockOffsetMs,
+  shouldApplyServerClockCalibration,
+} from '../utils/presence';
+import {
   fetchConfiguredVapidPublicKey,
   triggerBestEffortPushDispatch,
 } from './webPush';
@@ -141,6 +149,7 @@ export interface CommunityPostWithAuthor {
 }
 
 export interface MemberProfileBundle {
+  targetUid: string;
   profile: PublicProfileProjection;
   resolvedUsername: string;
   redirectedFrom?: string;
@@ -391,8 +400,19 @@ export async function fetchPublicMemberProfile(
   }
 
   const path = `${COLLECTION_NAMES.users}/${uid}`;
+  const userRef = doc(db, COLLECTION_NAMES.users, uid);
   try {
-    const snapshot = await getDoc(doc(db, COLLECTION_NAMES.users, uid));
+    let snapshot;
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      try {
+        snapshot = await getDocFromServer(userRef);
+      } catch (serverErr) {
+        if (isPermissionDeniedError(serverErr)) throw serverErr;
+        snapshot = await getDoc(userRef);
+      }
+    } else {
+      snapshot = await getDoc(userRef);
+    }
     if (!snapshot.exists()) {
       return null;
     }
@@ -400,6 +420,70 @@ export async function fetchPublicMemberProfile(
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+let presencePermissionBlocked = false;
+const presencePermissionListeners = new Set<(blocked: boolean) => void>();
+let lastSelfPresenceWriteLocalMs = 0;
+
+function setPresencePermissionBlocked(next: boolean): void {
+  if (presencePermissionBlocked === next) return;
+  presencePermissionBlocked = next;
+  presencePermissionListeners.forEach((listener) => {
+    try {
+      listener(next);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function isPresencePermissionBlocked(): boolean {
+  return presencePermissionBlocked;
+}
+
+export function subscribePresencePermissionBlocked(
+  listener: (blocked: boolean) => void
+): () => void {
+  presencePermissionListeners.add(listener);
+  listener(presencePermissionBlocked);
+  return () => {
+    presencePermissionListeners.delete(listener);
+  };
+}
+
+function calibrateServerClockFromProfile(
+  profileDoc: PublicUserProfile,
+  options: {
+    hasPendingWrites: boolean;
+    fromCache: boolean;
+    isSelfDoc: boolean;
+  }
+): PublicUserProfile {
+  const serverMs = extractTimestampMs(profileDoc.lastSeenAt);
+  if (
+    shouldApplyServerClockCalibration({
+      isSelfDoc: options.isSelfDoc,
+      hasPendingWrites: options.hasPendingWrites,
+      fromCache: options.fromCache,
+      lastSelfWriteLocalMs: lastSelfPresenceWriteLocalMs,
+      serverMs,
+    }) &&
+    serverMs !== null
+  ) {
+    setPresenceServerClockOffsetMs(serverMs - Date.now());
+  }
+  if (
+    options.hasPendingWrites &&
+    profileDoc.isOnline === true &&
+    profileDoc.lastSeenAt == null
+  ) {
+    return {
+      ...profileDoc,
+      lastSeenAt: Date.now(),
+    };
+  }
+  return profileDoc;
 }
 
 export function subscribePublicMemberProfile(
@@ -417,8 +501,17 @@ export function subscribePublicMemberProfile(
         doc(db, COLLECTION_NAMES.users, uid),
         (snapshot) => {
           onHealthySnapshot();
+          if (!snapshot.exists()) {
+            onProfile(null);
+            return;
+          }
+          const rawProfile = snapshot.data() as PublicUserProfile;
           onProfile(
-            snapshot.exists() ? (snapshot.data() as PublicUserProfile) : null
+            calibrateServerClockFromProfile(rawProfile, {
+              hasPendingWrites: snapshot.metadata.hasPendingWrites,
+              fromCache: snapshot.metadata.fromCache,
+              isSelfDoc: auth.currentUser?.uid === uid,
+            })
           );
         },
         handleListenerError
@@ -447,6 +540,170 @@ export function subscribePublicMemberProfile(
       }
     },
   });
+}
+
+export function subscribeMemberPresenceSnapshot(
+  targetUid: string,
+  onPresenceUpdate: (projection: PublicProfileProjection | null) => void
+): Unsubscribe {
+  if (!isValidFirestoreId(targetUid)) {
+    return () => {};
+  }
+  const path = `${COLLECTION_NAMES.users}/${targetUid}`;
+  return subscribeWithTargetRecovery({
+    label: 'member_presence',
+    path,
+    attach: (handleListenerError, onHealthySnapshot) =>
+      onSnapshot(
+        doc(db, COLLECTION_NAMES.users, targetUid),
+        (snapshot) => {
+          onHealthySnapshot();
+          if (!snapshot.exists()) {
+            onPresenceUpdate(null);
+            return;
+          }
+          const rawDoc = snapshot.data() as PublicUserProfile;
+          const profileDoc = calibrateServerClockFromProfile(rawDoc, {
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+            fromCache: snapshot.metadata.fromCache,
+            isSelfDoc: auth.currentUser?.uid === targetUid,
+          });
+          if (!isProfileAccessibleByDirectInteraction(profileDoc, auth.currentUser?.uid ?? null)) {
+            onPresenceUpdate(null);
+            return;
+          }
+          const projection = toPublicProfileProjection(profileDoc);
+          if (isProfileAccessibleByDirectInteraction(profileDoc)) {
+            publicProjectionCache.set(profileDoc.uid, {
+              projection,
+              fetchedAt: Date.now(),
+            });
+          }
+          onPresenceUpdate(projection);
+        },
+        handleListenerError
+      ),
+    onFatalError: () => {
+      // Non-blocking: profile remains visible with last synced snapshot
+    },
+  });
+}
+
+export async function fetchFreshMemberPresenceSnapshot(
+  targetUid: string
+): Promise<PublicProfileProjection | null> {
+  if (!isValidFirestoreId(targetUid)) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+  const userRef = doc(db, COLLECTION_NAMES.users, targetUid);
+  try {
+    let snap;
+    try {
+      snap = await getDocFromServer(userRef);
+    } catch {
+      snap = await getDoc(userRef);
+    }
+    if (!snap.exists()) return null;
+    const rawDoc = snap.data() as PublicUserProfile;
+    const profileDoc = calibrateServerClockFromProfile(rawDoc, {
+      hasPendingWrites: snap.metadata.hasPendingWrites,
+      fromCache: snap.metadata.fromCache,
+      isSelfDoc: auth.currentUser?.uid === targetUid,
+    });
+    if (
+      !isProfileAccessibleByDirectInteraction(
+        profileDoc,
+        auth.currentUser?.uid ?? null
+      )
+    ) {
+      return null;
+    }
+    const projection = toPublicProfileProjection(profileDoc);
+    if (isProfileAccessibleByDirectInteraction(profileDoc)) {
+      publicProjectionCache.set(profileDoc.uid, {
+        projection,
+        fetchedAt: Date.now(),
+      });
+    }
+    return projection;
+  } catch {
+    return null;
+  }
+}
+
+export function flushOfflinePresenceWithKeepalive(
+  uid: string,
+  cachedIdToken: string | null
+): void {
+  if (
+    typeof fetch !== 'function' ||
+    !isValidFirestoreId(uid) ||
+    !cachedIdToken
+  ) {
+    return;
+  }
+  const currentUser = auth.currentUser;
+  if (currentUser && currentUser.uid === uid && isUndergroundSupremeAdminUser(currentUser)) {
+    return;
+  }
+  const req = buildFirestoreOfflinePresenceCommitRequest({
+    projectId: FIREBASE_RUNTIME_INFO.projectId,
+    firestoreDatabaseId: FIREBASE_RUNTIME_INFO.firestoreDatabaseId,
+    uid,
+    idToken: cachedIdToken,
+  });
+  if (!req) return;
+  try {
+    void fetch(req.url, req.init).catch(() => undefined);
+  } catch {
+    // Non-blocking keepalive flush
+  }
+}
+
+export async function updateUserPresenceStatus(
+  uid: string,
+  isOnline: boolean
+): Promise<boolean> {
+  if (!isValidFirestoreId(uid)) return false;
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid) {
+    return false;
+  }
+  if (isUndergroundSupremeAdminUser(currentUser)) {
+    return false;
+  }
+  try {
+    lastSelfPresenceWriteLocalMs = Date.now();
+    await updateDoc(doc(db, COLLECTION_NAMES.users, uid), {
+      isOnline: Boolean(isOnline),
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    setPresencePermissionBlocked(false);
+    const cached = publicProjectionCache.get(uid);
+    if (cached?.projection) {
+      publicProjectionCache.set(uid, {
+        projection: {
+          ...cached.projection,
+          isOnline: Boolean(isOnline),
+          lastSeenAt: Date.now(),
+        },
+        fetchedAt: Date.now(),
+      });
+    }
+    return true;
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      if (!presencePermissionBlocked) {
+        console.warn(
+          'Presence update blocked by Firestore Rules. Publish the updated firestore.rules in Firebase Console so isOnline & lastSeenAt can save.'
+        );
+      }
+      setPresencePermissionBlocked(true);
+    }
+    return false;
+  }
 }
 
 export async function createInitialMemberAccountDocs(
@@ -1001,24 +1258,47 @@ export async function updateMemberAccountProfileAndUsername(
 
 export async function updateMemberPrivacySettings(
   uid: string,
-  input: { showWhatsappPublicly: boolean }
+  input: { showWhatsappPublicly?: boolean; showOnlineStatus?: boolean }
 ): Promise<void> {
   if (!isValidFirestoreId(uid)) {
     throw new DomainValidationError('Invalid user UID.');
   }
+  const hasWhatsappUpdate = typeof input.showWhatsappPublicly === 'boolean';
+  const hasOnlineUpdate = typeof input.showOnlineStatus === 'boolean';
+  if (!hasWhatsappUpdate && !hasOnlineUpdate) {
+    return;
+  }
 
   const publicRef = doc(db, COLLECTION_NAMES.users, uid);
   const path = `${COLLECTION_NAMES.users}/${uid}`;
+
+  const updatePayload: UpdateData<DocumentData> = {
+    updatedAt: serverTimestamp(),
+  };
+  const cachePatch: Partial<PublicUserProfile> = {};
+
+  if (hasWhatsappUpdate) {
+    const val = Boolean(input.showWhatsappPublicly);
+    updatePayload.showWhatsappPublicly = val;
+    cachePatch.showWhatsappPublicly = val;
+  }
+  if (hasOnlineUpdate) {
+    const val = Boolean(input.showOnlineStatus);
+    updatePayload.showOnlineStatus = val;
+    cachePatch.showOnlineStatus = val;
+    if (!val) {
+      updatePayload.isOnline = false;
+      updatePayload.lastSeenAt = serverTimestamp();
+      cachePatch.isOnline = false;
+    }
+  }
 
   try {
     await ensureVerifiedEmailTokenClaim(auth.currentUser);
     await runWithPermissionRetry(
       async () => {
         const batch = writeBatch(db);
-        batch.update(publicRef, {
-          showWhatsappPublicly: Boolean(input.showWhatsappPublicly),
-          updatedAt: serverTimestamp(),
-        });
+        batch.update(publicRef, updatePayload);
         await batch.commit();
       },
       {
@@ -1028,7 +1308,7 @@ export async function updateMemberPrivacySettings(
     );
     notifyProfileUpdated({
       uid,
-      patch: { showWhatsappPublicly: Boolean(input.showWhatsappPublicly) },
+      patch: cachePatch,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1121,14 +1401,32 @@ export async function fetchMemberProfileBundleByUsername(
     }
 
   const userPath = `${COLLECTION_NAMES.users}/${resolved.uid}`;
+  const userRef = doc(db, COLLECTION_NAMES.users, resolved.uid);
   let profileDoc: PublicUserProfile | null = null;
 
   try {
-    const snap = await getDoc(doc(db, COLLECTION_NAMES.users, resolved.uid));
+    let snap;
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      try {
+        snap = await getDocFromServer(userRef);
+      } catch (serverErr) {
+        if (isPermissionDeniedError(serverErr)) throw serverErr;
+        snap = await getDoc(userRef);
+      }
+    } else {
+      snap = await getDoc(userRef);
+    }
     if (!snap.exists()) {
       return null;
     }
-    profileDoc = snap.data() as PublicUserProfile;
+    profileDoc = calibrateServerClockFromProfile(
+      snap.data() as PublicUserProfile,
+      {
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+        fromCache: snap.metadata.fromCache,
+        isSelfDoc: viewerUid === resolved.uid,
+      }
+    );
   } catch (error) {
     // Hidden profiles reject public reads cleanly as unavailable
     if (
@@ -1239,6 +1537,7 @@ export async function fetchMemberProfileBundleByUsername(
     computeTotalOrdinaryPostLikes(posts) + anonymousLikesReceived;
 
   return {
+    targetUid: profileDoc.uid,
     profile: profileProjection,
     resolvedUsername: profileDoc.username,
     redirectedFrom:
@@ -2920,26 +3219,51 @@ export async function createSafeMemberNotification(input: {
       isValidFirestoreId(input.actorUid)
     ) {
       payload.actorUid = input.actorUid;
-      try {
-        const actorSnap = await getDoc(
-          doc(db, COLLECTION_NAMES.users, input.actorUid)
-        );
-        if (actorSnap.exists()) {
-          const actor = actorSnap.data() as PublicUserProfile;
-          if (actor.username) {
-            payload.actorUsername = actor.username.slice(0, 32);
-          }
-          if (actor.fullName) {
-            payload.actorName = actor.fullName.slice(0, 100);
-          }
-          if (actor.photoImageId && isValidFirestoreId(actor.photoImageId)) {
-            payload.actorPhotoImageId = actor.photoImageId;
-          } else if (actor.photoUrl && isSafeMediaUrl(actor.photoUrl)) {
-            payload.actorPhotoUrl = actor.photoUrl.slice(0, 512);
-          }
+      const cachedActor = publicProjectionCache.get(input.actorUid);
+      if (
+        cachedActor?.projection &&
+        Date.now() - cachedActor.fetchedAt <= PUBLIC_PROJECTION_TTL_MS
+      ) {
+        const actor = cachedActor.projection;
+        if (actor.username) {
+          payload.actorUsername = actor.username.slice(0, 32);
         }
-      } catch {
-        // Actor hydration is non-blocking; actorUid remains attached
+        if (actor.fullName) {
+          payload.actorName = actor.fullName.slice(0, 100);
+        }
+        if (actor.photoImageId && isValidFirestoreId(actor.photoImageId)) {
+          payload.actorPhotoImageId = actor.photoImageId;
+        } else if (actor.photoUrl && isSafeMediaUrl(actor.photoUrl)) {
+          payload.actorPhotoUrl = actor.photoUrl.slice(0, 512);
+        }
+      } else {
+        try {
+          const actorSnap = await getDoc(
+            doc(db, COLLECTION_NAMES.users, input.actorUid)
+          );
+          if (actorSnap.exists()) {
+            const actor = actorSnap.data() as PublicUserProfile;
+            if (isProfileAccessibleByDirectInteraction(actor)) {
+              publicProjectionCache.set(actor.uid, {
+                projection: toPublicProfileProjection(actor),
+                fetchedAt: Date.now(),
+              });
+            }
+            if (actor.username) {
+              payload.actorUsername = actor.username.slice(0, 32);
+            }
+            if (actor.fullName) {
+              payload.actorName = actor.fullName.slice(0, 100);
+            }
+            if (actor.photoImageId && isValidFirestoreId(actor.photoImageId)) {
+              payload.actorPhotoImageId = actor.photoImageId;
+            } else if (actor.photoUrl && isSafeMediaUrl(actor.photoUrl)) {
+              payload.actorPhotoUrl = actor.photoUrl.slice(0, 512);
+            }
+          }
+        } catch {
+          // Actor hydration is non-blocking; actorUid remains attached
+        }
       }
     }
 

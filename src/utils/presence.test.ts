@@ -1,0 +1,254 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PRESENCE_ONLINE_WINDOW_MS,
+  PRESENCE_SCAN_INTERVAL_MS,
+  buildFirestoreOfflinePresenceCommitRequest,
+  formatUserPresenceStatus,
+  getCalibratedPresenceNowMs,
+  isUserCurrentlyOnline,
+  setPresenceServerClockOffsetMs,
+  shouldApplyServerClockCalibration,
+} from './presence';
+
+const NOW = Date.UTC(2026, 10, 28, 14, 30, 0);
+
+test('isUserCurrentlyOnline requires showOnlineStatus !== false, isOnline === true, and fresh lastSeenAt', () => {
+  assert.equal(
+    isUserCurrentlyOnline(
+      { isOnline: true, lastSeenAt: NOW - 15_000, showOnlineStatus: true },
+      NOW
+    ),
+    true
+  );
+
+  // Undefined showOnlineStatus defaults to visible
+  assert.equal(
+    isUserCurrentlyOnline({ isOnline: true, lastSeenAt: NOW - 5_000 }, NOW),
+    true
+  );
+
+  // Privacy opt-out hides online status
+  assert.equal(
+    isUserCurrentlyOnline(
+      { isOnline: true, lastSeenAt: NOW - 5_000, showOnlineStatus: false },
+      NOW
+    ),
+    false
+  );
+
+  // Explicit offline overrides fresh timestamp
+  assert.equal(
+    isUserCurrentlyOnline(
+      { isOnline: false, lastSeenAt: NOW - 5_000, showOnlineStatus: true },
+      NOW
+    ),
+    false
+  );
+
+  // Stale heartbeat (e.g. crashed tab > 90s ago) automatically falls back to offline
+  assert.equal(
+    isUserCurrentlyOnline(
+      {
+        isOnline: true,
+        lastSeenAt: NOW - PRESENCE_ONLINE_WINDOW_MS - 1_000,
+        showOnlineStatus: true,
+      },
+      NOW
+    ),
+    false
+  );
+});
+
+test('formatUserPresenceStatus supports Firestore-style Timestamp objects and formats relative buckets', () => {
+  const firestoreTimestampLike = {
+    toMillis: () => NOW - 10_000,
+  };
+  const onlineRes = formatUserPresenceStatus(
+    { isOnline: true, lastSeenAt: firestoreTimestampLike },
+    NOW
+  );
+  assert.equal(onlineRes.state, 'online');
+  assert.equal(onlineRes.label, 'Online');
+  assert.equal(onlineRes.shortLabel, 'Online');
+
+  const justNowRes = formatUserPresenceStatus(
+    { isOnline: false, lastSeenAt: NOW - 30_000 },
+    NOW
+  );
+  assert.equal(justNowRes.state, 'recent');
+  assert.match(justNowRes.label, /^Offline · Last seen just now/);
+
+  const minsRes = formatUserPresenceStatus(
+    { isOnline: false, lastSeenAt: NOW - 14 * 60_000 },
+    NOW
+  );
+  assert.equal(minsRes.state, 'recent');
+  assert.match(minsRes.label, /^Offline · Last seen 14m ago/);
+
+  const hoursRes = formatUserPresenceStatus(
+    { isOnline: false, lastSeenAt: NOW - 3 * 60 * 60_000 },
+    NOW
+  );
+  assert.equal(hoursRes.state, 'offline');
+  assert.match(hoursRes.label, /^Offline · Last seen today at /);
+
+  const hiddenRes = formatUserPresenceStatus(
+    { isOnline: true, lastSeenAt: NOW - 2_000, showOnlineStatus: false },
+    NOW
+  );
+  assert.equal(hiddenRes.state, 'hidden');
+  assert.equal(hiddenRes.label, '');
+
+  const noTimestampRes = formatUserPresenceStatus(
+    { isOnline: false, showOnlineStatus: true },
+    NOW
+  );
+  assert.equal(noTimestampRes.state, 'offline');
+  assert.equal(noTimestampRes.label, 'Offline');
+  assert.equal(noTimestampRes.shortLabel, 'Offline');
+});
+
+test('presence uses 2-second scan interval and calibrates against client clock skew', () => {
+  assert.equal(PRESENCE_SCAN_INTERVAL_MS, 2_000);
+
+  // Reset clock offset cleanly before and after test
+  setPresenceServerClockOffsetMs(0);
+  const clientNowBefore = Date.now();
+  const skewedOffsetMs = -120_000; // Phone clock 2 minutes ahead of server
+  setPresenceServerClockOffsetMs(skewedOffsetMs);
+
+  try {
+    const calibrated = getCalibratedPresenceNowMs();
+    assert.ok(
+      calibrated <= Date.now() + skewedOffsetMs + 50 &&
+        calibrated >= clientNowBefore + skewedOffsetMs - 50
+    );
+    const serverLastSeenMs = clientNowBefore + skewedOffsetMs - 10_000;
+    assert.equal(
+      isUserCurrentlyOnline({
+        isOnline: true,
+        lastSeenAt: serverLastSeenMs,
+        showOnlineStatus: true,
+      }),
+      true
+    );
+  } finally {
+    setPresenceServerClockOffsetMs(0);
+  }
+});
+
+test('shouldApplyServerClockCalibration rejects other users profiles, cached reads, pending writes, and stale echoes', () => {
+  assert.equal(PRESENCE_ONLINE_WINDOW_MS, 45_000);
+  const now = 1_700_000_000_000;
+
+  assert.equal(
+    shouldApplyServerClockCalibration({
+      isSelfDoc: true,
+      hasPendingWrites: false,
+      fromCache: false,
+      lastSelfWriteLocalMs: now - 1_200,
+      serverMs: now - 500,
+      localNowMs: now,
+    }),
+    true
+  );
+
+  // Other user's profile (e.g. offline 3 hours ago) must never skew local clock
+  assert.equal(
+    shouldApplyServerClockCalibration({
+      isSelfDoc: false,
+      hasPendingWrites: false,
+      fromCache: false,
+      lastSelfWriteLocalMs: now - 1_200,
+      serverMs: now - 3 * 60 * 60_000,
+      localNowMs: now,
+    }),
+    false
+  );
+
+  // Local optimistic pending writes and cached snapshots must not calibrate clock
+  assert.equal(
+    shouldApplyServerClockCalibration({
+      isSelfDoc: true,
+      hasPendingWrites: true,
+      fromCache: false,
+      lastSelfWriteLocalMs: now - 500,
+      serverMs: now,
+      localNowMs: now,
+    }),
+    false
+  );
+  assert.equal(
+    shouldApplyServerClockCalibration({
+      isSelfDoc: true,
+      hasPendingWrites: false,
+      fromCache: true,
+      lastSelfWriteLocalMs: now - 500,
+      serverMs: now,
+      localNowMs: now,
+    }),
+    false
+  );
+
+  // Echoes long after our write should be ignored
+  assert.equal(
+    shouldApplyServerClockCalibration({
+      isSelfDoc: true,
+      hasPendingWrites: false,
+      fromCache: false,
+      lastSelfWriteLocalMs: now - 25_000,
+      serverMs: now - 25_000,
+      localNowMs: now,
+    }),
+    false
+  );
+});
+
+test('buildFirestoreOfflinePresenceCommitRequest creates keepalive commit with REQUEST_TIME transforms', () => {
+  assert.equal(
+    buildFirestoreOfflinePresenceCommitRequest({
+      projectId: 'lasued-intel',
+      uid: '',
+      idToken: 'tok',
+    }),
+    null
+  );
+
+  const req = buildFirestoreOfflinePresenceCommitRequest({
+    projectId: 'lasued-intel',
+    firestoreDatabaseId: '(default)',
+    uid: 'user_abc_123',
+    idToken: 'header.payload.sig',
+  });
+  assert.ok(req);
+  assert.equal(
+    req.url,
+    'https://firestore.googleapis.com/v1/projects/lasued-intel/databases/(default)/documents:commit'
+  );
+  assert.equal(req.init.method, 'POST');
+  assert.equal(req.init.keepalive, true);
+  assert.deepEqual(req.init.headers, {
+    'Content-Type': 'application/json',
+    Authorization: 'Bearer header.payload.sig',
+  });
+
+  const parsed = JSON.parse(String(req.init.body)) as {
+    writes: Array<{
+      update: { name: string; fields: { isOnline: { booleanValue: boolean } } };
+      updateMask: { fieldPaths: string[] };
+      updateTransforms: Array<{ fieldPath: string; setToServerValue: string }>;
+    }>;
+  };
+  assert.equal(parsed.writes.length, 1);
+  assert.equal(
+    parsed.writes[0].update.name,
+    'projects/lasued-intel/databases/(default)/documents/users/user_abc_123'
+  );
+  assert.equal(parsed.writes[0].update.fields.isOnline.booleanValue, false);
+  assert.deepEqual(parsed.writes[0].updateMask.fieldPaths, ['isOnline']);
+  assert.deepEqual(parsed.writes[0].updateTransforms, [
+    { fieldPath: 'lastSeenAt', setToServerValue: 'REQUEST_TIME' },
+    { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+  ]);
+});
