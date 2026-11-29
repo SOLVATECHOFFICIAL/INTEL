@@ -375,6 +375,10 @@ interface AvatarMediaProps {
   roundedClass?: string;
   textClass?: string;
   eager?: boolean;
+  showOnlineDot?: boolean;
+  onlineDotPosition?: 'bottom-right' | 'top-right';
+  onlineDotSizeClass?: string;
+  onlineDotTitle?: string;
 }
 
 function computeInitials(name: string): string {
@@ -392,13 +396,19 @@ export const AvatarMedia: React.FC<AvatarMediaProps> = ({
   roundedClass = 'rounded-full',
   textClass = 'text-xs',
   eager = false,
+  showOnlineDot = false,
+  onlineDotPosition = 'bottom-right',
+  onlineDotSizeClass = 'h-2.5 w-2.5',
+  onlineDotTitle = 'Online',
 }) => {
   const hasPhoto = Boolean(photoImageId || photoUrl);
   const initials = computeInitials(fullName);
 
-  return (
+  const innerAvatar = (
     <div
-      className={`flex shrink-0 items-center justify-center overflow-hidden bg-[#0B1A2E] font-bold text-white ${sizeClass} ${roundedClass}`}
+      className={`flex items-center justify-center overflow-hidden bg-[#0B1A2E] font-bold text-white ${
+        showOnlineDot ? 'h-full w-full' : `shrink-0 ${sizeClass}`
+      } ${roundedClass}`}
     >
       {hasPhoto ? (
         <FirestoreImage
@@ -417,6 +427,28 @@ export const AvatarMedia: React.FC<AvatarMediaProps> = ({
       ) : (
         <span className={textClass}>{initials}</span>
       )}
+    </div>
+  );
+
+  if (!showOnlineDot) {
+    return innerAvatar;
+  }
+
+  const posClass =
+    onlineDotPosition === 'top-right'
+      ? '-top-0.5 -right-0.5'
+      : '-right-0.5 -bottom-0.5';
+
+  return (
+    <div className={`relative inline-flex shrink-0 ${sizeClass}`}>
+      {innerAvatar}
+      <span
+        data-testid="avatar-online-dot"
+        role="status"
+        aria-label={onlineDotTitle}
+        title={onlineDotTitle}
+        className={`pointer-events-none absolute ${posClass} z-10 ${onlineDotSizeClass} rounded-full bg-emerald-500 ring-2 ring-white shadow-[0_0_0_1px_rgba(16,185,129,0.25)] dark:ring-slate-900`}
+      />
     </div>
   );
 };

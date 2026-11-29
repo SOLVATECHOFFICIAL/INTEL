@@ -14,7 +14,10 @@ import { useFirebase } from './context/firebaseContext';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
 import { useUserPresence } from './hooks/useUserPresence';
 import { subscribePresencePermissionBlocked } from './services/firestoreFoundation';
-import { verifyStoredPushSubscriptionForUser } from './services/webPush';
+import {
+  fetchConfiguredVapidPublicKey,
+  verifyStoredPushSubscriptionForUser,
+} from './services/webPush';
 import { getCanonicalProductionOrigin } from './config/site';
 import { isUndergroundSupremeAdminUser } from './utils/authValidation';
 import { resolveNotificationDestination } from './utils/notifications';
@@ -221,6 +224,10 @@ export function App() {
 
   const syncCanGoBack = useCallback((stack: NavigationStackState) => {
     setCanGoBack(canGoBackHistory(stack));
+  }, []);
+
+  useEffect(() => {
+    void fetchConfiguredVapidPublicKey().catch(() => undefined);
   }, []);
 
   useEffect(() => {

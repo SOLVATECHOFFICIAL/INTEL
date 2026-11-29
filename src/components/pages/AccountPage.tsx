@@ -23,6 +23,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useFirebase } from '../../context/firebaseContext';
+import { useLiveUserPresence } from '../../hooks/useLiveUserPresence';
 import { useTheme } from '../../context/themeContext';
 import type { ThemePreference } from '../../utils/theme';
 import {
@@ -37,6 +38,7 @@ import {
 import {
   checkUsernameAvailability,
   deleteOwnMemberFirestoreData,
+  subscribePresencePermissionBlocked,
   updateMemberAccountProfileAndUsername,
   updateMemberPrivacySettings,
 } from '../../services/firestoreFoundation';
@@ -186,6 +188,21 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [togglingPresence, setTogglingPresence] = useState(false);
   const isUndergroundAdmin = isUndergroundSupremeAdminUser(user);
   const isProtectedAdmin = isDesignatedSupremeAdminUser(user);
+  const [presenceBlocked, setPresenceBlocked] = useState(false);
+  useEffect(() => {
+    return subscribePresencePermissionBlocked(setPresenceBlocked);
+  }, []);
+  const selfPresence = useLiveUserPresence({
+    targetUid: user?.uid ?? null,
+    fallbackProfile: profile,
+    disabled:
+      !user ||
+      !profile ||
+      isSuspended ||
+      isUndergroundAdmin ||
+      presenceBlocked ||
+      profile.showOnlineStatus === false,
+  });
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
     isNotificationSoundEnabled()
   );
@@ -525,6 +542,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               sizeClass="h-14 w-14"
               roundedClass="rounded-xl"
               textClass="text-base"
+              showOnlineDot={selfPresence.isOnline && !presenceBlocked}
+              onlineDotSizeClass="h-3 w-3"
             />
             <div>
               <h1

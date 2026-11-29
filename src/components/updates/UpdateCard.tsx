@@ -77,6 +77,7 @@ import { FullScreenImageLightbox } from '../media/FullScreenImageLightbox';
 import { SquareImageGrid } from '../media/SquareImageGrid';
 import { ShareActionMenu } from '../shared/ShareActionMenu';
 import { LinkifiedText } from '../shared/LinkifiedText';
+import { useLiveUserPresence } from '../../hooks/useLiveUserPresence';
 import { OfficialUpdatePollBlock } from './OfficialUpdatePollBlock';
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -156,6 +157,12 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
   const displayBadge: 'supreme_admin' | 'verified' = isOfficialDesk
     ? 'verified'
     : update.authorBadge;
+  const authorPresence = useLiveUserPresence({
+    targetUid: !isOfficialDesk ? update.ownerUID ?? null : null,
+    targetUsername: !isOfficialDesk ? author?.username ?? null : null,
+    fallbackProfile: !isOfficialDesk ? author ?? null : null,
+    disabled: isOfficialDesk || author?.showOnlineStatus === false,
+  });
 
   const format = resolveAdminUpdateFormat(update);
   const textTheme =
@@ -909,6 +916,7 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
                 photoImageId={displayAuthorImageId}
                 photoUrl={displayAuthorPhotoUrl}
                 sizeClass="h-10 w-10"
+                showOnlineDot={authorPresence.isOnline}
               />
             </button>
           )}

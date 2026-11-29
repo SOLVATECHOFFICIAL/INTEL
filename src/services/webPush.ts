@@ -23,6 +23,7 @@ import {
   isNotificationAllowedByPrefs,
   type NotificationPreferences,
 } from '../utils/notifications';
+import { calibrateServerClockFromHttpDateHeader } from '../utils/presence';
 import {
   computeDeterministicPushSubscriptionId,
   detectDeviceEnvironment,
@@ -30,6 +31,7 @@ import {
   isValidHttpsPushEndpoint,
   isValidVapidPublicKey,
   urlBase64ToUint8Array,
+  withTimeout,
 } from '../utils/pwa';
 
 let cachedServerVapidKey: string | null | undefined;
@@ -114,10 +116,15 @@ export async function fetchConfiguredVapidPublicKey(): Promise<string | null> {
   }
 
   try {
-    const response = await fetch('/api/push/config', {
-      method: 'GET',
-      cache: 'no-store',
-    });
+    const response = await withTimeout(
+      fetch('/api/push/config', {
+        method: 'GET',
+        cache: 'no-store',
+      }),
+      6000,
+      'Timed out checking server push configuration.'
+    );
+    calibrateServerClockFromHttpDateHeader(response.headers.get('date'));
     if (!response.ok) {
       cachedServerVapidKey = null;
       cachedVapidNullUntilMs = Date.now() + VAPID_NULL_CACHE_TTL_MS;
@@ -156,10 +163,15 @@ export async function fetchConfiguredVapidPublicKey(): Promise<string | null> {
 export async function fetchPushConfigDiagnostics(): Promise<ServerPushDiagnostics | null> {
   if (typeof fetch !== 'function') return null;
   try {
-    const response = await fetch('/api/push/config?diagnostics=1', {
-      method: 'GET',
-      cache: 'no-store',
-    });
+    const response = await withTimeout(
+      fetch('/api/push/config?diagnostics=1', {
+        method: 'GET',
+        cache: 'no-store',
+      }),
+      6000,
+      'Timed out checking server push diagnostics.'
+    );
+    calibrateServerClockFromHttpDateHeader(response.headers.get('date'));
     if (!response.ok) return null;
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return null;
@@ -252,7 +264,7 @@ export function writeDevicePushOptOut(
 }
 
 async function waitForActiveServiceWorker(
-  timeoutMs = 8000
+  timeoutMs = 5000
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
@@ -261,6 +273,27 @@ async function waitForActiveServiceWorker(
     (await navigator.serviceWorker.getRegistration('/').catch(() => undefined)) ??
     (await navigator.serviceWorker.getRegistration().catch(() => undefined));
   if (direct?.active) return direct;
+
+  const existingRegistrations = await navigator.serviceWorker
+    .getRegistrations()
+    .catch(() => [] as readonly ServiceWorkerRegistration[]);
+
+  if (existingRegistrations.length === 0) {
+    if (import.meta.env?.DEV) {
+      // Dev mode intentionally skips VitePWA service worker registration; fail fast instead of hanging
+      return null;
+    }
+    try {
+      const registered = await withTimeout(
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }),
+        3500,
+        'Background notification service timed out while registering.'
+      );
+      if (registered?.active) return registered;
+    } catch {
+      return null;
+    }
+  }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -331,9 +364,13 @@ export async function savePushSubscriptionForUser(
       ? navigator.platform.slice(0, 64)
       : undefined;
 
-  const existingSnap = await getDocFromServer(subRef)
-    .catch(() => getDoc(subRef))
-    .catch(() => null);
+  const existingSnap = await withTimeout(
+    getDocFromServer(subRef)
+      .catch(() => getDoc(subRef))
+      .catch(() => null),
+    6000,
+    'Timed out checking existing push subscription.'
+  ).catch(() => null);
   const basePayload: {
     id: string;
     uid: string;
@@ -488,15 +525,21 @@ export async function subscribeDeviceToWebPush(
     );
   }
 
-  const registration = await waitForActiveServiceWorker(8000);
+  const registration = await waitForActiveServiceWorker(5000);
 
   if (!registration?.pushManager) {
     throw new Error(
-      'Push notifications are not available in the active service worker.'
+      import.meta.env?.DEV
+        ? 'Browser notifications are allowed. Closed-browser push activates on the live deployed HTTPS app (this preview server runs without a background service worker).'
+        : 'Background notification service is not active yet. Refresh the page and tap Allow Notifications again.'
     );
   }
 
-  let subscription = await registration.pushManager.getSubscription();
+  let subscription = await withTimeout(
+    registration.pushManager.getSubscription(),
+    5000,
+    'Timed out reading current push subscription.'
+  );
   if (subscription) {
     const existingServerKey = subscription.options?.applicationServerKey ?? null;
     if (
@@ -528,14 +571,22 @@ export async function subscribeDeviceToWebPush(
 
   if (!subscription) {
     const applicationServerKey = urlBase64ToUint8Array(vapidKey);
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: applicationServerKey as unknown as BufferSource,
-    });
+    subscription = await withTimeout(
+      registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: applicationServerKey as unknown as BufferSource,
+      }),
+      12000,
+      'Chrome push registration did not respond in time. Check your internet connection and browser notification permissions, then try again.'
+    );
   }
 
   writeDevicePushOptOut(uid, false);
-  return await savePushSubscriptionForUser(uid, subscription);
+  return await withTimeout(
+    savePushSubscriptionForUser(uid, subscription),
+    10000,
+    'Timed out saving your notification subscription. Check your connection and try again.'
+  );
 }
 
 export async function disableCurrentDevicePushSubscription(

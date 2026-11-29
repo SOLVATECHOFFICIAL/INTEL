@@ -20,6 +20,7 @@ import {
 } from '../../config/anonymousBackgrounds';
 import { buildPostShareUrl } from '../../config/site';
 import { useFirebase } from '../../context/firebaseContext';
+import { useLiveUserPresence } from '../../hooks/useLiveUserPresence';
 import { subscribeCacheMutations } from '../../services/cacheInvalidation';
 import { togglePostCommentReaction } from '../../services/events';
 import {
@@ -164,6 +165,13 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   const canRevealAnonymous = canRevealAnonymousAuthor(authUser);
   const viewerAuthorProjection: PublicProfileProjection | null =
     viewerProfile ? toPublicProfileProjection(viewerProfile) : null;
+  const authorPresence = useLiveUserPresence({
+    targetUid:
+      kind === 'ordinary' && 'ownerUID' in post ? post.ownerUID : null,
+    targetUsername: kind === 'ordinary' ? author?.username ?? null : null,
+    fallbackProfile: kind === 'ordinary' ? author ?? null : null,
+    disabled: kind !== 'ordinary' || author?.showOnlineStatus === false,
+  });
   const viewerKey = viewerUid ?? 'guest';
 
   const [likedOverride, setLikedOverride] = useState<{
@@ -1384,6 +1392,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                 photoImageId={author?.photoImageId}
                 photoUrl={author?.photoUrl}
                 sizeClass="h-10 w-10"
+                showOnlineDot={authorPresence.isOnline}
               />
             </button>
 

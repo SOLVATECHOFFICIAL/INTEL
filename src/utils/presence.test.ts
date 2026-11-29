@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  PRESENCE_HEARTBEAT_INTERVAL_MS,
   PRESENCE_ONLINE_WINDOW_MS,
   PRESENCE_SCAN_INTERVAL_MS,
   buildFirestoreOfflinePresenceCommitRequest,
+  calibrateServerClockFromHttpDateHeader,
   formatUserPresenceStatus,
   getCalibratedPresenceNowMs,
   isUserCurrentlyOnline,
@@ -139,7 +141,8 @@ test('presence uses 2-second scan interval and calibrates against client clock s
 });
 
 test('shouldApplyServerClockCalibration rejects other users profiles, cached reads, pending writes, and stale echoes', () => {
-  assert.equal(PRESENCE_ONLINE_WINDOW_MS, 45_000);
+  assert.equal(PRESENCE_ONLINE_WINDOW_MS, 90_000);
+  assert.equal(PRESENCE_HEARTBEAT_INTERVAL_MS, 12_000);
   const now = 1_700_000_000_000;
 
   assert.equal(
@@ -251,4 +254,29 @@ test('buildFirestoreOfflinePresenceCommitRequest creates keepalive commit with R
     { fieldPath: 'lastSeenAt', setToServerValue: 'REQUEST_TIME' },
     { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
   ]);
+});
+
+test('calibrateServerClockFromHttpDateHeader calibrates clock skew from valid HTTP Date header and ignores invalid input', () => {
+  setPresenceServerClockOffsetMs(0);
+  try {
+    const baseMs = Date.now();
+    assert.equal(calibrateServerClockFromHttpDateHeader(null, baseMs), false);
+    assert.equal(calibrateServerClockFromHttpDateHeader('not-a-date', baseMs), false);
+
+    // Simulate device clock 2 minutes ahead of server UTC
+    const serverDateHeader = new Date(baseMs - 120_000).toUTCString();
+    assert.equal(calibrateServerClockFromHttpDateHeader(serverDateHeader, baseMs), true);
+
+    const serverWrittenMs = baseMs - 130_000; // 10s ago on server
+    assert.equal(
+      isUserCurrentlyOnline({
+        isOnline: true,
+        lastSeenAt: serverWrittenMs,
+        showOnlineStatus: true,
+      }),
+      true
+    );
+  } finally {
+    setPresenceServerClockOffsetMs(0);
+  }
 });

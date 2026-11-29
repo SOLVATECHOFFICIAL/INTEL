@@ -111,6 +111,7 @@ import { formatCompactViewCount } from '../../utils/postViews';
 import {
   formatUserPresenceStatus,
   getCalibratedPresenceNowMs,
+  isUserCurrentlyOnline,
   PRESENCE_SCAN_INTERVAL_MS,
 } from '../../utils/presence';
 import { ProfileBadgesRow } from '../RoleBadge';
@@ -1376,7 +1377,16 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   }
 
   const profile = displayedProfile;
-  const presenceStatus = formatUserPresenceStatus(profile, presenceNowMs);
+  const rawPresenceStatus = formatUserPresenceStatus(profile, presenceNowMs);
+  const presenceStatus =
+    bundle.isOwnProfile && presenceBlocked && rawPresenceStatus.state === 'online'
+      ? {
+          ...rawPresenceStatus,
+          state: 'offline' as const,
+          label: 'Offline',
+          shortLabel: 'Offline',
+        }
+      : rawPresenceStatus;
   const whatsappUrl =
     profile.showWhatsappPublicly && profile.publicWhatsapp
       ? buildWhatsAppChatUrl(profile.publicWhatsapp)
@@ -1850,10 +1860,34 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
                   </button>
                 </>
               )}
+              {presenceStatus.state === 'online' && (
+                <span
+                  data-testid="profile-avatar-online-dot"
+                  role="status"
+                  aria-label="Online"
+                  title="Online"
+                  className={`pointer-events-none absolute right-1 ${
+                    bundle.isOwnProfile && !isSuspended ? 'top-1' : 'bottom-1'
+                  } z-10 h-4 w-4 rounded-full bg-emerald-500 ring-2 ring-white shadow-xs sm:h-5 sm:w-5 dark:ring-slate-900`}
+                />
+              )}
             </div>
 
-            {/* Action Buttons Row */}
-            <div className="flex flex-wrap items-center gap-2">
+            {/* Action Buttons & Right-Corner Global Online Indicator */}
+            <div className="flex flex-col items-start gap-2 sm:items-end">
+              {presenceStatus.state === 'online' && (
+                <span
+                  data-testid="profile-corner-online-indicator"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800 shadow-xs dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.22)]"
+                  />
+                  <span>Online</span>
+                </span>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
               {bundle.isOwnProfile ? (
                 <>
                   <button
@@ -1945,6 +1979,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
                   />
                 </>
               )}
+              </div>
             </div>
           </div>
 
@@ -2817,6 +2852,10 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
                           sizeClass="h-11 w-11"
                           roundedClass="rounded-full"
                           textClass="text-xs"
+                          showOnlineDot={isUserCurrentlyOnline(
+                            member,
+                            presenceNowMs
+                          )}
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">

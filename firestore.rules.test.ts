@@ -1098,6 +1098,10 @@ test('User online/last-seen presence fields match blueprint and enforce request.
   );
   assert.match(
     usersBlock,
+    /allow get:[\s\S]*\(!\('isHiddenFromDirectory' in existing\(\)\) \|\| existing\(\)\.isHiddenFromDirectory != true\)/
+  );
+  assert.match(
+    usersBlock,
     /!isUndergroundSupremeAdminEmail\(\) &&[\s\S]*incoming\(\)\.isOnline is bool &&[\s\S]*incoming\(\)\.lastSeenAt == request\.time &&[\s\S]*incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['isOnline', 'lastSeenAt', 'updatedAt'\]\)/
   );
   assert.match(

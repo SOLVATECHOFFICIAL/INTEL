@@ -13,6 +13,7 @@ import {
   fetchPushConfigDiagnostics,
   type ServerPushDiagnostics,
 } from '../../services/webPush';
+import { isEmbeddedIframeContext } from '../../utils/pwa';
 import { PWAInstallControl } from './PWAInstallControl';
 
 export type WebPushButtonVariant = 'inline' | 'compact' | 'full' | 'banner';
@@ -259,10 +260,13 @@ export const WebPushNotificationButton: React.FC<
   }
 
   if (status === 'denied') {
+    const inIframe = isEmbeddedIframeContext();
     if (variant === 'compact') {
       return (
         <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
-          Push notifications are blocked in your browser settings.
+          {inIframe
+            ? 'Blocked inside this preview frame. Open in a full Chrome tab to allow notifications.'
+            : 'Push notifications are blocked in your browser settings.'}
         </div>
       );
     }
@@ -278,11 +282,14 @@ export const WebPushNotificationButton: React.FC<
         />
         <div>
           <p className="font-semibold text-[#0B1A2E] dark:text-slate-100">
-            Notifications blocked in browser settings
+            {inIframe
+              ? 'Notifications blocked inside preview frame'
+              : 'Notifications blocked in browser settings'}
           </p>
           <p className="mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
-            To allow push alerts later, turn notifications back on in your
-            browser site settings and refresh.
+            {inIframe
+              ? 'Chrome does not show notification prompts inside embedded preview frames. Open this website directly in its own Chrome tab, then allow notifications.'
+              : 'To allow push alerts later, turn notifications back on in your browser site settings and refresh.'}
           </p>
         </div>
       </div>

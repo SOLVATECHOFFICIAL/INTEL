@@ -6,12 +6,14 @@ import {
   doVapidApplicationServerKeysMatch,
   evaluatePushCapabilities,
   formatUnreadBadgeCount,
+  isEmbeddedIframeContext,
   isValidHttpsPushEndpoint,
   isValidVapidPublicKey,
   normalizeIncomingPushPayload,
   parseNotificationTargetUrl,
   resolveWebPushUiStatus,
   urlBase64ToUint8Array,
+  withTimeout,
 } from './pwa';
 import {
   computeBroadcastDedupId,
@@ -552,6 +554,18 @@ test('resolveWebPushUiStatus keeps notification settings visible until permissio
       isOptedOut: true,
     }),
     'opted_out'
+  );
+});
+
+test('isEmbeddedIframeContext returns false in SSR/Node and withTimeout resolves or rejects cleanly', async () => {
+  assert.equal(isEmbeddedIframeContext(), false);
+
+  const ok = await withTimeout(Promise.resolve('ready'), 200, 'timeout');
+  assert.equal(ok, 'ready');
+
+  await assert.rejects(
+    withTimeout(new Promise(() => {}), 20, 'Notification prompt timed out.'),
+    /Notification prompt timed out\./
   );
 });
 

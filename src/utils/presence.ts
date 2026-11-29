@@ -1,8 +1,8 @@
 import { extractTimestampMs } from './contextualSearch';
 
 export const PRESENCE_SCAN_INTERVAL_MS = 2_000;
-export const PRESENCE_ONLINE_WINDOW_MS = 45_000;
-export const PRESENCE_HEARTBEAT_INTERVAL_MS = 10_000;
+export const PRESENCE_ONLINE_WINDOW_MS = 90_000;
+export const PRESENCE_HEARTBEAT_INTERVAL_MS = 12_000;
 export const PRESENCE_IDLE_TIMEOUT_MS = 60_000;
 export const PRESENCE_ACTIVITY_THROTTLE_MS = 4_000;
 
@@ -12,6 +12,25 @@ export function setPresenceServerClockOffsetMs(offsetMs: number): void {
   if (Number.isFinite(offsetMs) && Math.abs(offsetMs) < 24 * 60 * 60 * 1000) {
     serverClockOffsetMs = offsetMs;
   }
+}
+
+export function calibrateServerClockFromHttpDateHeader(
+  dateHeader: string | null | undefined,
+  localNowMs = Date.now()
+): boolean {
+  if (!dateHeader || typeof dateHeader !== 'string') {
+    return false;
+  }
+  const serverMs = Date.parse(dateHeader.trim());
+  if (!Number.isFinite(serverMs) || !Number.isFinite(localNowMs)) {
+    return false;
+  }
+  const offset = serverMs - localNowMs;
+  if (Math.abs(offset) >= 24 * 60 * 60 * 1000) {
+    return false;
+  }
+  serverClockOffsetMs = offset;
+  return true;
 }
 
 export function shouldApplyServerClockCalibration(input: {

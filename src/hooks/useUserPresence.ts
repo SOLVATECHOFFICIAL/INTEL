@@ -8,7 +8,6 @@ import {
 import {
   PRESENCE_ACTIVITY_THROTTLE_MS,
   PRESENCE_HEARTBEAT_INTERVAL_MS,
-  PRESENCE_IDLE_TIMEOUT_MS,
   PRESENCE_SCAN_INTERVAL_MS,
 } from '../utils/presence';
 
@@ -202,6 +201,7 @@ export function useUserPresence({
     };
 
     // 2-second background presence scanner verifying confirmed state & active heartbeat
+    // Stays Online across all pages/tab-switches as long as browser session is open & connected
     const scanTimer = window.setInterval(() => {
       if (!isNavigatorOnline()) {
         lastOnlineStateRef.current = false;
@@ -212,30 +212,13 @@ export function useUserPresence({
         typeof document === 'undefined' ||
         document.visibilityState === 'visible';
       const now = Date.now();
-      const idleMs = now - lastMovementAtRef.current;
-
-      if (isVisible && idleMs > PRESENCE_IDLE_TIMEOUT_MS) {
-        if (lastOnlineStateRef.current === true) {
-          pushPresence(false, true);
-        }
-        return;
-      }
-
-      if (!isVisible) {
-        // Keep brief tab-switch sessions alive up to 60s if still open, then let timeout expire cleanly
-        if (
-          idleMs <= PRESENCE_IDLE_TIMEOUT_MS &&
-          (lastOnlineStateRef.current !== true ||
-            now - lastWriteAtRef.current >= PRESENCE_HEARTBEAT_INTERVAL_MS * 2)
-        ) {
-          pushPresence(true, true);
-        }
-        return;
-      }
+      const targetIntervalMs = isVisible
+        ? PRESENCE_HEARTBEAT_INTERVAL_MS
+        : PRESENCE_HEARTBEAT_INTERVAL_MS * 2;
 
       if (
         lastOnlineStateRef.current !== true ||
-        now - lastWriteAtRef.current >= PRESENCE_HEARTBEAT_INTERVAL_MS
+        now - lastWriteAtRef.current >= targetIntervalMs
       ) {
         pushPresence(true, true);
       }

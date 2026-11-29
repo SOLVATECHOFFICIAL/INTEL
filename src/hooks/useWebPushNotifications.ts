@@ -11,7 +11,9 @@ import {
 import {
   detectDeviceEnvironment,
   evaluatePushCapabilities,
+  isEmbeddedIframeContext,
   resolveWebPushUiStatus,
+  withTimeout,
   type PushCapabilityAssessment,
   type WebPushButtonStatus,
 } from '../utils/pwa';
@@ -136,9 +138,13 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
     const hasServiceWorker =
       typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
     if (hasServiceWorker) {
-      void navigator.serviceWorker.ready
-        .then(() => {
-          if (!cancelled) syncPushSubscription();
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          if (cancelled || regs.length === 0) return;
+          return navigator.serviceWorker.ready.then(() => {
+            if (!cancelled) syncPushSubscription();
+          });
         })
         .catch(() => undefined);
       navigator.serviceWorker.addEventListener(
@@ -184,12 +190,47 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
     try {
       let resolvedPermission: NotificationPermission = currentPermission;
       if (currentPermission === 'default') {
-        resolvedPermission = await Notification.requestPermission();
+        const promptPromise = new Promise<NotificationPermission>(
+          (resolve, reject) => {
+            try {
+              const maybePromise = Notification.requestPermission((cbResult) => {
+                resolve(cbResult);
+              });
+              if (
+                maybePromise &&
+                typeof (maybePromise as Promise<NotificationPermission>).then ===
+                  'function'
+              ) {
+                void (maybePromise as Promise<NotificationPermission>).then(
+                  resolve,
+                  reject
+                );
+              }
+            } catch (err) {
+              reject(err);
+            }
+          }
+        );
+
+        resolvedPermission = await withTimeout(
+          promptPromise,
+          12000,
+          isEmbeddedIframeContext()
+            ? 'Notification prompts cannot appear inside a preview frame. Open this app directly in a full Chrome tab and tap Allow Notifications.'
+            : 'Browser did not show the notification prompt in time. Check Chrome site settings and allow notifications.'
+        );
         setPermission(resolvedPermission);
       }
 
       if (resolvedPermission !== 'granted') {
         setVerifiedForUid(null);
+        if (resolvedPermission === 'default') {
+          setErrorMessage(
+            isEmbeddedIframeContext()
+              ? 'Chrome blocked the notification popup inside this preview window. Open this website directly in its own Chrome tab to allow background notifications.'
+              : 'Notification permission prompt was closed before allowing. Tap Allow Notifications again and choose Allow.'
+          );
+        }
         return false;
       }
 
@@ -200,7 +241,7 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
       if (!configuredKey) {
         setVerifiedForUid(null);
         setErrorMessage(
-          'Browser notifications are allowed. Background alerts when the app is closed will finish activating once server push keys are configured.'
+          'Browser notifications are allowed. Closed-browser background alerts will activate once server Web Push keys are added to your deployment.'
         );
         return false;
       }

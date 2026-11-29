@@ -1,7 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, Menu } from 'lucide-react';
 import { useFirebase } from '../context/firebaseContext';
+import { useLiveUserPresence } from '../hooks/useLiveUserPresence';
+import { subscribePresencePermissionBlocked } from '../services/firestoreFoundation';
 import { ActiveRoute, ProfileTab, SearchScopeId } from '../types/platform';
+import { isUndergroundSupremeAdminUser } from '../utils/authValidation';
 import { formatUnreadBadgeCount } from '../utils/pwa';
 import { buildSearchForRoute, isFeedRoute } from '../utils/urlRouting';
 import { BrandLogo } from './BrandLogo';
@@ -40,8 +43,35 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenMobileDrawer,
   onRequireAuth,
 }) => {
-  const { user, profile, unreadNotificationsCount } = useFirebase();
+  const { user, profile, unreadNotificationsCount, isSuspended } = useFirebase();
   const unreadBadgeLabel = formatUnreadBadgeCount(unreadNotificationsCount);
+  const [presenceBlocked, setPresenceBlocked] = useState(false);
+
+  useEffect(() => {
+    return subscribePresencePermissionBlocked(setPresenceBlocked);
+  }, []);
+
+  const isUndergroundAdmin = isUndergroundSupremeAdminUser(user);
+  const selfPresence = useLiveUserPresence({
+    targetUid: user?.uid ?? null,
+    fallbackProfile: profile,
+    disabled:
+      !user ||
+      !profile ||
+      isSuspended ||
+      isUndergroundAdmin ||
+      presenceBlocked ||
+      profile.showOnlineStatus === false,
+  });
+  const showHeaderOnlineDot = Boolean(
+    user &&
+      profile &&
+      !isSuspended &&
+      !isUndergroundAdmin &&
+      !presenceBlocked &&
+      profile.showOnlineStatus !== false &&
+      selfPresence.isOnline
+  );
 
   const isNavItemActive = (itemRoute: ActiveRoute) => {
     if (itemRoute === 'for-you') {
@@ -152,8 +182,12 @@ export const Header: React.FC<HeaderProps> = ({
                   profile?.username ? { username: profile.username } : undefined
                 )
               }
-              aria-label="Open my profile"
-              className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:px-3 sm:text-sm ${
+              aria-label={
+                showHeaderOnlineDot
+                  ? 'Open my profile (Online)'
+                  : 'Open my profile'
+              }
+              className={`relative inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:px-3 sm:text-sm ${
                 activeRoute === 'profile' || activeRoute === 'account'
                   ? 'lasued-accent-gradient border-transparent text-white shadow-xs'
                   : 'border-slate-200 bg-white text-[#0B1A2E] hover:bg-sky-50/70 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800'
@@ -166,10 +200,20 @@ export const Header: React.FC<HeaderProps> = ({
                 sizeClass="h-6 w-6"
                 roundedClass="rounded-full"
                 textClass="text-[10px]"
+                showOnlineDot={showHeaderOnlineDot}
+                onlineDotSizeClass="h-2 w-2"
               />
               <span className="max-w-[70px] truncate sm:max-w-[110px]">
                 {profile?.fullName?.split(' ')[0] || 'Profile'}
               </span>
+              {showHeaderOnlineDot && (
+                <span
+                  data-testid="header-corner-online-dot"
+                  aria-label="Online"
+                  title="Online"
+                  className="pointer-events-none absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950"
+                />
+              )}
             </button>
           ) : (
             <div className="flex items-center gap-1.5 sm:gap-2">

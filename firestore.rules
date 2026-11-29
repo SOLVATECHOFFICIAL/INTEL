@@ -1266,7 +1266,7 @@ service cloud.firestore {
         resource == null ||
         isOwnerOf(userId) ||
         isUndergroundSupremeAdminEmail() ||
-        existing().isHiddenFromDirectory == false ||
+        (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory != true) ||
         ('hasPublicActivity' in existing() && existing().hasPublicActivity == true)
       );
       allow list: if existing().isHiddenFromDirectory == false || isUndergroundSupremeAdminEmail();

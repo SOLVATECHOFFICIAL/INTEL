@@ -476,7 +476,8 @@ function calibrateServerClockFromProfile(
   if (
     options.hasPendingWrites &&
     profileDoc.isOnline === true &&
-    profileDoc.lastSeenAt == null
+    profileDoc.lastSeenAt == null &&
+    !(options.isSelfDoc && presencePermissionBlocked)
   ) {
     return {
       ...profileDoc,
@@ -587,6 +588,109 @@ export function subscribeMemberPresenceSnapshot(
       // Non-blocking: profile remains visible with last synced snapshot
     },
   });
+}
+
+interface SharedPresenceEntry {
+  listeners: Set<(projection: PublicProfileProjection | null) => void>;
+  lastProjection: PublicProfileProjection | null;
+  hasSnapshot: boolean;
+  unsub: Unsubscribe | null;
+}
+
+const sharedPresenceRegistry = new Map<string, SharedPresenceEntry>();
+const usernameToUidPresenceCache = new Map<string, string>();
+
+export function subscribeSharedMemberPresenceByUsername(
+  rawUsername: string,
+  onPresenceUpdate: (projection: PublicProfileProjection | null) => void
+): Unsubscribe {
+  const normalized = normalizeUsername(rawUsername);
+  if (!isValidUsername(normalized)) {
+    return () => {};
+  }
+  const cachedUid = usernameToUidPresenceCache.get(normalized);
+  if (cachedUid) {
+    return subscribeSharedMemberPresence(cachedUid, onPresenceUpdate);
+  }
+  let active = true;
+  let innerUnsub: Unsubscribe | null = null;
+  void foundationSingleFlight
+    .run(`uid:${normalized}`, () => resolveUsernameToUidInternal(normalized))
+    .then((resolved) => {
+      if (!active || !resolved?.uid) return;
+      usernameToUidPresenceCache.set(normalized, resolved.uid);
+      innerUnsub = subscribeSharedMemberPresence(resolved.uid, onPresenceUpdate);
+    })
+    .catch(() => undefined);
+  return () => {
+    active = false;
+    innerUnsub?.();
+    innerUnsub = null;
+  };
+}
+
+export function subscribeSharedMemberPresence(
+  targetUid: string,
+  onPresenceUpdate: (projection: PublicProfileProjection | null) => void
+): Unsubscribe {
+  if (!isValidFirestoreId(targetUid)) {
+    return () => {};
+  }
+
+  let entry = sharedPresenceRegistry.get(targetUid);
+  if (!entry) {
+    entry = {
+      listeners: new Set(),
+      lastProjection: publicProjectionCache.get(targetUid)?.projection ?? null,
+      hasSnapshot: false,
+      unsub: null,
+    };
+    sharedPresenceRegistry.set(targetUid, entry);
+  }
+
+  entry.listeners.add(onPresenceUpdate);
+  if (entry.hasSnapshot || entry.lastProjection) {
+    onPresenceUpdate(entry.lastProjection);
+  }
+
+  if (!entry.unsub) {
+    const activeEntry = entry;
+    activeEntry.unsub = subscribeMemberPresenceSnapshot(
+      targetUid,
+      (projection) => {
+        activeEntry.hasSnapshot = true;
+        activeEntry.lastProjection = projection;
+        if (projection?.username) {
+          usernameToUidPresenceCache.set(
+            projection.username.trim().toLowerCase(),
+            targetUid
+          );
+        }
+        activeEntry.listeners.forEach((listener) => {
+          try {
+            listener(projection);
+          } catch {
+            // Ignore subscriber callback errors
+          }
+        });
+      }
+    );
+  }
+
+  return () => {
+    const current = sharedPresenceRegistry.get(targetUid);
+    if (!current) return;
+    current.listeners.delete(onPresenceUpdate);
+    if (current.listeners.size === 0) {
+      try {
+        current.unsub?.();
+      } catch {
+        // Ignore cleanup errors
+      }
+      current.unsub = null;
+      sharedPresenceRegistry.delete(targetUid);
+    }
+  };
 }
 
 export async function fetchFreshMemberPresenceSnapshot(
@@ -700,6 +804,7 @@ export async function updateUserPresenceStatus(
           'Presence update blocked by Firestore Rules. Publish the updated firestore.rules in Firebase Console so isOnline & lastSeenAt can save.'
         );
       }
+      publicProjectionCache.delete(uid);
       setPresencePermissionBlocked(true);
     }
     return false;
