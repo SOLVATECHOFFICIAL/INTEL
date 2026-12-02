@@ -266,11 +266,11 @@ test('isActiveAccount and currentRoleString guard missing fields safely without 
   );
   assert.match(
     rulesText,
-    /allow get: if isValidId\(postId\) && \(resource == null \|\| existing\(\)\.status == 'published'\);/
+    /allow get: if isValidId\(postId\) && \(resource == null \|\| existing\(\)\.status == 'published' \|\| isSupremeAdmin\(\)\);/
   );
   assert.match(
     rulesText,
-    /allow get: if isValidId\(commentId\) && \(resource == null \|\| existing\(\)\.status == 'published'\);/
+    /allow get: if isValidId\(commentId\) && \(resource == null \|\| existing\(\)\.status == 'published' \|\| isSupremeAdmin\(\)\);/
   );
 });
 
@@ -1109,3 +1109,60 @@ test('User online/last-seen presence fields match blueprint and enforce request.
     /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['showWhatsappPublicly', 'showOnlineStatus'\]\)/
   );
 });
+
+test('Both designated Supreme Admins (lasuedintel@gmail.com and awoyinfasolomon1@gmail.com) have unrestricted access across profiles, posts, comments, media, and governance collections', () => {
+  assert.match(rulesText, /request\.auth\.token\.email\.trim\(\)\.lower\(\) in \[\s*'lasuedintel@gmail\.com',\s*'awoyinfasolomon1@gmail\.com'\s*\]/);
+  assert.match(rulesText, /request\.auth\.token\.email\.trim\(\)\.lower\(\) == 'awoyinfasolomon1@gmail\.com'/);
+  assert.match(rulesText, /function isSupremeAdmin\(\)\s*\{\s*return isDesignatedSupremeAdminEmail\(\);/);
+  assert.match(rulesText, /function isActiveSignedInUser\(\)\s*\{\s*return isSupremeAdmin\(\) \|\|/);
+
+  const usersBlock = rulesText.slice(
+    rulesText.indexOf('match /users/{userId}'),
+    rulesText.indexOf('match /privateUserData/{userId}')
+  );
+  assert.match(usersBlock, /allow create: if isValidId\(userId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+  assert.match(usersBlock, /allow update: if isValidId\(userId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+  assert.match(usersBlock, /allow delete: if isValidId\(userId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+
+  const privateBlock = rulesText.slice(
+    rulesText.indexOf('match /privateUserData/{userId}'),
+    rulesText.indexOf('match /anonymousHistory/{postId}')
+  );
+  assert.match(privateBlock, /allow create: if isValidId\(userId\) && isOwnerOf\(userId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+  assert.match(privateBlock, /allow update: if isValidId\(userId\) && isOwnerOf\(userId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+  assert.match(privateBlock, /allow delete: if isValidId\(userId\) && isOwnerOf\(userId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+
+  const collectionsWithUnrestrictedAdminWrite = [
+    ['match /posts/{postId}', 'match /postComments/{commentId}'],
+    ['match /postComments/{commentId}', 'match /follows/{followId}'],
+    ['match /anonymousPosts/{postId}', 'match /anonymousComments/{commentId}'],
+    ['match /anonymousComments/{commentId}', 'match /anonymousIdentityMappings/{entryId}'],
+    ['match /marketplaceListings/{listingId}', '// PART 3B'],
+    ['match /events/{eventId}', '// 10. Notifications'],
+    ['match /updates/{updateId}', 'match /adminUpdateMappings/{updateId}'],
+    ['match /polls/{pollId}', 'match /votes/{voterUid}'],
+  ];
+
+  for (const [startMarker, endMarker] of collectionsWithUnrestrictedAdminWrite) {
+    const block = rulesText.slice(rulesText.indexOf(startMarker), rulesText.indexOf(endMarker));
+    assert.match(block, /isSupremeAdmin\(\)/, `Expected isSupremeAdmin() override in ${startMarker}`);
+    assert.match(block, /allow update:[\s\S]*isSupremeAdmin\(\)/, `Expected unrestricted update in ${startMarker}`);
+    assert.match(block, /allow delete:[\s\S]*isSupremeAdmin\(\)/, `Expected unrestricted delete in ${startMarker}`);
+  }
+
+  const mediaBlock = rulesText.slice(
+    rulesText.indexOf('match /mediaImages/{imageId}'),
+    rulesText.indexOf('match /savedPosts/{savedId}')
+  );
+  assert.match(mediaBlock, /allow create: if isValidId\(imageId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+  assert.match(mediaBlock, /allow update: if isSupremeAdmin\(\);/);
+
+  const notificationsBlock = rulesText.slice(
+    rulesText.indexOf('match /notifications/{notificationId}'),
+    rulesText.indexOf('match /polls/{pollId}')
+  );
+  assert.match(notificationsBlock, /allow create: if isValidId\(notificationId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+  assert.match(notificationsBlock, /allow update: if isValidId\(notificationId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+  assert.match(notificationsBlock, /allow delete: if isValidId\(notificationId\) && \(\s*isSupremeAdmin\(\) \|\|/);
+});
+
