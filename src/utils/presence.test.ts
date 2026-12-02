@@ -9,6 +9,7 @@ import {
   formatUserPresenceStatus,
   getCalibratedPresenceNowMs,
   isUserCurrentlyOnline,
+  mergeRtdbAndFirestorePresence,
   setPresenceServerClockOffsetMs,
   shouldApplyServerClockCalibration,
 } from './presence';
@@ -279,4 +280,41 @@ test('calibrateServerClockFromHttpDateHeader calibrates clock skew from valid HT
   } finally {
     setPresenceServerClockOffsetMs(0);
   }
+});
+
+test('mergeRtdbAndFirestorePresence prioritizes live RTDB socket status and instant onDisconnect offline while respecting privacy', () => {
+  const fsStaleOnline = {
+    isOnline: true,
+    lastSeenAt: NOW - 15_000,
+    showOnlineStatus: true,
+  };
+
+  // Instant RTDB onDisconnect offline overrides stale Firestore isOnline=true
+  const mergedOffline = mergeRtdbAndFirestorePresence(
+    { online: false, lastSeen: NOW - 2_000 },
+    fsStaleOnline
+  );
+  assert.equal(isUserCurrentlyOnline(mergedOffline, NOW), false);
+  const formattedOffline = formatUserPresenceStatus(mergedOffline, NOW);
+  assert.equal(formattedOffline.state, 'recent');
+  assert.match(formattedOffline.label, /^Offline · Last seen just now/);
+
+  // Live RTDB socket connection stays Online even if connect timestamp is >90s old
+  const mergedLive = mergeRtdbAndFirestorePresence(
+    { online: true, lastSeen: NOW - 180_000 },
+    { isOnline: false, lastSeenAt: NOW - 200_000, showOnlineStatus: true }
+  );
+  assert.equal(isUserCurrentlyOnline(mergedLive, NOW), true);
+  assert.equal(formatUserPresenceStatus(mergedLive, NOW).state, 'online');
+
+  // Privacy opt-out hides presence regardless of RTDB status
+  const mergedHidden = mergeRtdbAndFirestorePresence(
+    { online: true, lastSeen: NOW },
+    { isOnline: true, lastSeenAt: NOW, showOnlineStatus: false }
+  );
+  assert.equal(isUserCurrentlyOnline(mergedHidden, NOW), false);
+  assert.equal(formatUserPresenceStatus(mergedHidden, NOW).state, 'hidden');
+
+  // Missing RTDB entry gracefully falls back to Firestore profile
+  assert.deepEqual(mergeRtdbAndFirestorePresence(null, fsStaleOnline), fsStaleOnline);
 });

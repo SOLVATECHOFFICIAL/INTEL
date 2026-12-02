@@ -22,6 +22,7 @@ import {
   validateUsernameCandidate,
   type RegistrationValidationErrors,
 } from '../../utils/authValidation';
+import { useFirebase } from '../../context/firebaseContext';
 import { ActiveRoute } from '../../types/platform';
 
 interface RegisterPageProps {
@@ -57,6 +58,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     state: 'idle' | 'checking' | 'available' | 'unavailable';
     message?: string;
   }>({ state: 'idle' });
+  const { platformSettings } = useFirebase();
+  const registrationsPaused = platformSettings?.newRegistrationsOpen === false;
   const [formError, setFormError] = useState<string | null>(null);
   const [progressMessage, setProgressMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -115,6 +118,12 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   ) => {
     event.preventDefault();
     if (isSubmitting) return;
+    if (registrationsPaused) {
+      setFormError(
+        'New account registrations are temporarily paused by the administrator.'
+      );
+      return;
+    }
 
     setFormError(null);
     const errors = validateRegistrationForm({
@@ -203,6 +212,19 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
         <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
           For students, finalists, graduates, lecturers, and staff. Email stays private; your WhatsApp number lets members message you from your profile.
         </p>
+
+        {registrationsPaused && (
+          <div
+            role="alert"
+            data-testid="registrations-paused-banner"
+            className="mt-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              New account registrations are currently paused by the administrator. Please check back later.
+            </span>
+          </div>
+        )}
 
         {formError && (
           <div
@@ -496,7 +518,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
 
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || registrationsPaused}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-[#1E88E5] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1565C0] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isSubmitting && (

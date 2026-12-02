@@ -45,6 +45,24 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function isNewRegistrationsOpen() {
+      return !exists(/databases/$(database)/documents/platformSettings/global) ||
+        !('newRegistrationsOpen' in get(/databases/$(database)/documents/platformSettings/global).data) ||
+        get(/databases/$(database)/documents/platformSettings/global).data.newRegistrationsOpen != false;
+    }
+
+    function isAnonymousPostingOpen() {
+      return !exists(/databases/$(database)/documents/platformSettings/global) ||
+        !('anonymousPostingOpen' in get(/databases/$(database)/documents/platformSettings/global).data) ||
+        get(/databases/$(database)/documents/platformSettings/global).data.anonymousPostingOpen != false;
+    }
+
+    function isMarketplaceSubmissionsOpen() {
+      return !exists(/databases/$(database)/documents/platformSettings/global) ||
+        !('marketplaceSubmissionsOpen' in get(/databases/$(database)/documents/platformSettings/global).data) ||
+        get(/databases/$(database)/documents/platformSettings/global).data.marketplaceSubmissionsOpen != false;
+    }
+
     function hasRoleDoc(uid) {
       return exists(/databases/$(database)/documents/userRoles/$(uid));
     }
@@ -1273,6 +1291,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         isValidId(userId) &&
         request.auth.uid == userId &&
+        (isNewRegistrationsOpen() || isDesignatedSupremeAdminEmail()) &&
         isValidPublicUser(incoming(), userId) &&
         (incoming().badge == 'none' || (isDesignatedSupremeAdminEmail() && incoming().badge == 'supreme_admin' && !isUndergroundSupremeAdminEmail())) &&
         incoming().accountStatus == 'active' &&
@@ -1858,15 +1877,18 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(followId) &&
-        isSignedIn() &&
-        existing().followerUid == request.auth.uid && (
-          !exists(/databases/$(database)/documents/users/$(existing().targetUid)) ||
-          !existsAfter(/databases/$(database)/documents/users/$(existing().targetUid)) ||
-          !('followersCount' in get(/databases/$(database)/documents/users/$(existing().targetUid)).data) ||
-          !(get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount is int) ||
-          getAfter(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount - 1 ||
-          (get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == 0 &&
-            getAfter(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == 0)
+        isSignedIn() && (
+          (existing().followerUid == request.auth.uid && (
+            !exists(/databases/$(database)/documents/users/$(existing().targetUid)) ||
+            !existsAfter(/databases/$(database)/documents/users/$(existing().targetUid)) ||
+            !('followersCount' in get(/databases/$(database)/documents/users/$(existing().targetUid)).data) ||
+            !(get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount is int) ||
+            getAfter(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount - 1 ||
+            (get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == 0 &&
+              getAfter(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == 0)
+          )) ||
+          (existing().targetUid == request.auth.uid &&
+            !exists(/databases/$(database)/documents/users/$(request.auth.uid)))
         );
     }
 
@@ -1961,6 +1983,7 @@ service cloud.firestore {
       allow list: if existing().status == 'published';
       allow create: if isValidId(postId) &&
         isActiveSignedInUser() &&
+        (isAnonymousPostingOpen() || isSupremeAdmin()) &&
         isValidTypedAnonymousPost(incoming(), postId) &&
         incoming().status == 'published' &&
         incoming().visibility == 'public' &&
@@ -2302,6 +2325,7 @@ service cloud.firestore {
         isModerator();
       allow create: if isValidId(listingId) &&
         isActiveSignedInUser() &&
+        (isMarketplaceSubmissionsOpen() || isSupremeAdmin()) &&
         isValidMarketplaceListing(incoming(), listingId) &&
         incoming().ownerUID == request.auth.uid &&
         incoming().createdAt == request.time &&

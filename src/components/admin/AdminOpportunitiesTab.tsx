@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Briefcase,
@@ -9,6 +9,7 @@ import {
   EyeOff,
   Loader2,
   Plus,
+  Search,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
@@ -99,7 +100,20 @@ export const AdminOpportunitiesTab: React.FC<AdminOpportunitiesTabProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Opportunity | null>(null);
-  const [nowMs] = useState(() => Date.now());
+  const [searchQuery, setSearchQuery] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (
+        typeof document === 'undefined' ||
+        document.visibilityState !== 'hidden'
+      ) {
+        setNowMs(Date.now());
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const resetForm = () => {
     setEditing(null);
@@ -151,25 +165,35 @@ export const AdminOpportunitiesTab: React.FC<AdminOpportunitiesTabProps> = ({
     let draftCount = 0;
     let closedCount = 0;
     for (const opp of opportunities) {
-      const life = resolveOpportunityLifecycle(opp);
+      const life = resolveOpportunityLifecycle(opp, nowMs);
       if (life.state === 'unpublished') draftCount += 1;
       else if (life.state === 'closed') closedCount += 1;
       else activeCount += 1;
     }
     return { activeCount, draftCount, closedCount };
-  }, [opportunities]);
+  }, [opportunities, nowMs]);
 
   const filteredOpportunities = useMemo(() => {
+    const cleanTerm = searchQuery.trim().toLowerCase();
     return opportunities.filter((opp) => {
-      const life = resolveOpportunityLifecycle(opp);
-      if (filterTab === 'unpublished') return life.state === 'unpublished';
-      if (filterTab === 'closed') return life.state === 'closed';
-      if (filterTab === 'active') {
-        return life.state !== 'unpublished' && life.state !== 'closed';
+      const life = resolveOpportunityLifecycle(opp, nowMs);
+      if (filterTab === 'unpublished' && life.state !== 'unpublished') {
+        return false;
       }
-      return true;
+      if (filterTab === 'closed' && life.state !== 'closed') {
+        return false;
+      }
+      if (
+        filterTab === 'active' &&
+        (life.state === 'unpublished' || life.state === 'closed')
+      ) {
+        return false;
+      }
+      if (!cleanTerm) return true;
+      const haystack = `${opp.title} ${opp.organisation} ${opp.category} ${opp.description}`.toLowerCase();
+      return haystack.includes(cleanTerm);
     });
-  }, [opportunities, filterTab]);
+  }, [opportunities, filterTab, searchQuery, nowMs]);
 
   const parsedFormDeadlineMs = Date.parse(expiresAtIso);
   const canSendNewInForm =
@@ -657,19 +681,35 @@ export const AdminOpportunitiesTab: React.FC<AdminOpportunitiesTabProps> = ({
         </form>
       )}
 
-      {/* Admin Status Filter Ribbon */}
-      <SectionRibbon<AdminFilterTab>
-        variant="sublist"
-        ariaLabel="Opportunity status filter"
-        activeId={filterTab}
-        onChange={setFilterTab}
-        items={[
-          { id: 'all', label: 'All', count: opportunities.length },
-          { id: 'active', label: 'Published', count: counts.activeCount },
-          { id: 'unpublished', label: 'Drafts', count: counts.draftCount },
-          { id: 'closed', label: 'Closed', count: counts.closedCount },
-        ]}
-      />
+      {/* Admin Status Filter Ribbon & Search */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <SectionRibbon<AdminFilterTab>
+          variant="sublist"
+          ariaLabel="Opportunity status filter"
+          activeId={filterTab}
+          onChange={setFilterTab}
+          items={[
+            { id: 'all', label: 'All', count: opportunities.length },
+            { id: 'active', label: 'Published', count: counts.activeCount },
+            { id: 'unpublished', label: 'Drafts', count: counts.draftCount },
+            { id: 'closed', label: 'Closed', count: counts.closedCount },
+          ]}
+        />
+        <div className="relative w-full sm:w-64">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label="Search opportunities"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search opportunities..."
+            className="block min-h-[38px] w-full rounded-xl border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+          />
+        </div>
+      </div>
 
       {loading ? (
         <div className="flex items-center justify-center py-12 text-sm text-slate-600 dark:text-slate-300">

@@ -6,6 +6,7 @@
   "firestoreDatabaseId": "(default)",
   "storageBucket": "lasued-intel.firebasestorage.app",
   "messagingSenderId": "203066494925",
+  "databaseURL": "https://lasued-intel-default-rtdb.europe-west1.firebasedatabase.app",
   "measurementId": "",
   "oAuthClientId": "",
   "recaptchaSiteKey": ""

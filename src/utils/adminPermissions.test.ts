@@ -314,9 +314,17 @@ test('computePlatformOverviewStats aggregates all real member, post, marketplace
   assert.equal(stats.totalMembers, 6);
   assert.equal(stats.activeMembers, 5);
   assert.equal(stats.verifiedMembers, 2);
+  assert.equal(stats.dualVerifiedModerators, 0);
   assert.equal(stats.moderators, 1);
   assert.equal(stats.ordinaryMembers, 2);
   assert.equal(stats.supremeAdmins, 1);
+  assert.equal(
+    stats.ordinaryMembers +
+      (stats.verifiedMembers - stats.dualVerifiedModerators) +
+      stats.moderators +
+      stats.supremeAdmins,
+    stats.totalMembers
+  );
   assert.equal(stats.suspendedMembers, 1);
   assert.equal(stats.totalActivePosts, 23);
   assert.equal(stats.publishedOrdinaryPosts, 14);
@@ -341,6 +349,38 @@ test('computePlatformOverviewStats aggregates all real member, post, marketplace
   assert.equal(stats.flaggedReportsByReason.hate_speech, 0);
   assert.equal(stats.flaggedReportsByTarget.anonymousPost, 2);
   assert.equal(stats.flaggedReportsByTarget.anonymousComment, 2);
+});
+
+test('computePlatformOverviewStats counts dual-verified moderators separately so chart slices never exceed totalMembers', () => {
+  const dualMod: PublicUserProfile = {
+    ...makeProfile('m1', 'moderator', 'active'),
+    isVerified: true,
+  };
+  const verifiedMember = makeProfile('v1', 'verified', 'active');
+  const ordinary = makeProfile('u1', 'none', 'active');
+
+  const stats = computePlatformOverviewStats({
+    profiles: [dualMod, verifiedMember, ordinary],
+    ordinaryPostsCount: 0,
+    anonymousPostsCount: 0,
+    listings: [],
+    opportunities: [],
+    events: [],
+    reports: [],
+  });
+
+  assert.equal(stats.totalMembers, 3);
+  assert.equal(stats.verifiedMembers, 2);
+  assert.equal(stats.dualVerifiedModerators, 1);
+  assert.equal(stats.moderators, 1);
+  assert.equal(stats.ordinaryMembers, 1);
+  assert.equal(
+    stats.ordinaryMembers +
+      (stats.verifiedMembers - stats.dualVerifiedModerators) +
+      stats.moderators +
+      stats.supremeAdmins,
+    stats.totalMembers
+  );
 });
 
 test('validateOpportunityFormInput and validateCampusEventFormInput reject invalid URLs, short copy, or bad dates', () => {

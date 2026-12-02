@@ -74,7 +74,6 @@ import { EVENT_CATEGORIES } from '../../utils/events';
 import { TRUSTED_CONTACT_CATEGORY_LABELS } from '../../utils/followRelations';
 import { OPPORTUNITY_CATEGORIES } from '../../utils/opportunities';
 import { computeOptimisticReactionToggle } from '../../utils/optimisticInteractions';
-import { PRESENCE_SCAN_INTERVAL_MS } from '../../utils/presence';
 import { SectionIcon } from '../SectionIcon';
 import { GuestPromptCard } from '../auth/GuestPromptCard';
 import { AvatarMedia } from '../media/FirestoreImage';
@@ -890,7 +889,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         .finally(() => {
           scanning = false;
         });
-    }, PRESENCE_SCAN_INTERVAL_MS);
+    }, 30_000);
 
     return () => {
       active = false;

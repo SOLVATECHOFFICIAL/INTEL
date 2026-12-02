@@ -305,7 +305,7 @@ export const TrustedCircleSection: React.FC<TrustedCircleSectionProps> = ({
   useActiveBackgroundRefresh({
     enabled: !loading,
     onRefresh: () => syncTrustedCircleFromNetwork('background'),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   const partitioned = useMemo(

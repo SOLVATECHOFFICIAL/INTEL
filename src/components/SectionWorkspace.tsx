@@ -106,7 +106,7 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
   onRetry,
   onRequireAuth,
 }) => {
-  const { user, effectiveTier, isSuspended } = useFirebase();
+  const { user, effectiveTier, isSuspended, platformSettings } = useFirebase();
   const activeSection = getSectionById(sectionId);
   const fallbackState = sectionStates[activeSection.id];
 
@@ -173,7 +173,7 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
   );
   const [retryToken, setRetryToken] = useState(0);
   const [actionPrompt, setActionPrompt] = useState<
-    'none' | 'guest' | 'suspended'
+    'none' | 'guest' | 'suspended' | 'paused'
   >('none');
   const [composerModal, setComposerModal] = useState<{
     open: boolean;
@@ -437,7 +437,7 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
       anonLoadState === 'ready' &&
       hydratedAnonViewerKey === viewerKey,
     onRefresh: () => syncAnonymousFeed('background'),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   useEffect(() => {
@@ -601,6 +601,10 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
     handleLoadMoreAnonymous,
   ]);
 
+  const isAnonymousPaused =
+    platformSettings?.anonymousPostingOpen === false &&
+    effectiveTier !== 'supreme_admin';
+
   const handleAnonymousPostClick = () => {
     if (!user) {
       setActionPrompt('guest');
@@ -608,6 +612,10 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
     }
     if (isSuspended) {
       setActionPrompt('suspended');
+      return;
+    }
+    if (isAnonymousPaused) {
+      setActionPrompt('paused');
       return;
     }
     setActionPrompt('none');
@@ -683,11 +691,12 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
           {sectionId === 'anonymous' && (
             <button
               type="button"
+              disabled={isAnonymousPaused}
               onClick={handleAnonymousPostClick}
-              className="lasued-accent-gradient inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white whitespace-nowrap shadow-xs transition hover:brightness-110"
+              className="lasued-accent-gradient inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white whitespace-nowrap shadow-xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-55"
             >
               <MessageSquare className="h-4 w-4 text-sky-200" aria-hidden="true" />
-              Post Anonymously
+              {isAnonymousPaused ? 'Posting Paused' : 'Post Anonymously'}
             </button>
           )}
         </div>
@@ -704,18 +713,34 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
               </span>
             </div>
 
+            {isAnonymousPaused && (
+              <div
+                role="status"
+                data-testid="anonymous-posting-paused-banner"
+                className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Anonymous posting is temporarily paused by campus administrators. You can still browse existing posts.
+                </span>
+              </div>
+            )}
+
             {/* Inline Quick Compose Prompt Strip */}
             <button
               type="button"
+              disabled={isAnonymousPaused}
               onClick={handleAnonymousPostClick}
-              className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-left transition-colors hover:border-[#1E88E5]/50 hover:bg-slate-50/60 dark:border-slate-700 dark:bg-slate-950/60 dark:hover:border-sky-500/50 dark:hover:bg-slate-800/60"
+              className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-left transition-colors hover:border-[#1E88E5]/50 hover:bg-slate-50/60 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950/60 dark:hover:border-sky-500/50 dark:hover:bg-slate-800/60"
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0B1A2E] text-white dark:bg-slate-800">
                   <EyeOff className="h-4 w-4 text-[#1E88E5]" aria-hidden="true" />
                 </span>
                 <span className="truncate text-sm text-slate-500 dark:text-slate-400">
-                  Share an anonymous campus thought or photo...
+                  {isAnonymousPaused
+                    ? 'Anonymous posting is currently paused...'
+                    : 'Share an anonymous campus thought or photo...'}
                 </span>
               </span>
               <span className="hidden shrink-0 items-center gap-2 text-xs font-semibold text-slate-500 sm:inline-flex dark:text-slate-300">
@@ -767,6 +792,18 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
             <span>
               Your account is suspended and cannot create anonymous posts or
               replies.
+            </span>
+          </div>
+        )}
+
+        {actionPrompt === 'paused' && (
+          <div
+            role="status"
+            className="mt-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Anonymous posting is currently paused by campus administrators.
             </span>
           </div>
         )}

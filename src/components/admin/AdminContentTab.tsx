@@ -399,8 +399,10 @@ export const AdminContentTab: React.FC<AdminContentTabProps> = ({
       {!isFullAdmin && (
         <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs leading-relaxed text-[#0B1A2E] dark:border-sky-500/30 dark:bg-sky-950/35 dark:text-sky-100">
           <strong>Moderator Rule:</strong> You can delete ordinary members&apos;
-          posts and comments. Verified, Moderator, and Admin content is
-          protected, and anonymous identities stay hidden.
+          posts and comments. Both regular and anonymous entries authored by
+          Verified, Moderator, or Admin accounts are protected by security rules
+          (though you can always mark their reports dismissed or escalate to
+          Supreme Admin), and anonymous identities stay hidden.
         </div>
       )}
 

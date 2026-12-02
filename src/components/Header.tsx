@@ -55,6 +55,7 @@ export const Header: React.FC<HeaderProps> = ({
   const selfPresence = useLiveUserPresence({
     targetUid: user?.uid ?? null,
     fallbackProfile: profile,
+    skipFirestoreSubscription: true,
     disabled:
       !user ||
       !profile ||

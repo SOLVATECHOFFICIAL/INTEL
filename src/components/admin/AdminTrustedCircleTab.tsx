@@ -425,7 +425,7 @@ export const AdminTrustedCircleTab: React.FC<AdminTrustedCircleTabProps> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <input
                 type="tel"
-                required
+                required={!whatsappLink.trim()}
                 value={contactNumber}
                 onChange={(e) => setContactNumber(e.target.value)}
                 placeholder="WhatsApp number (e.g. +2348012345678)"

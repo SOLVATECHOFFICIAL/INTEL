@@ -39,7 +39,6 @@ import {
   type PostComment,
   type PostMediaMeta,
   type PublicProfileProjection,
-  type PublicUserProfile,
   type ReactionType,
   type TextPostBackgroundId,
   type UserRole,
@@ -78,6 +77,7 @@ import {
 } from './cacheInvalidation';
 import {
   createSafeMemberNotification,
+  fetchAllActiveDirectoryRecipientUids,
   fetchPublicProfileProjectionsByUids,
   resolveUserUidsByUsernames,
 } from './firestoreFoundation';
@@ -322,25 +322,10 @@ async function notifyUsersOfOfficialUpdate(input: {
   actorUid: string;
 }): Promise<void> {
   try {
-    const usersSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.users),
-        where('isHiddenFromDirectory', '==', false),
-        limit(1000)
-      )
-    );
-
     const isOfficialDesk = input.update.authorMode === 'official_desk';
-    const recipientUids = usersSnap.docs
-      .map((d) => d.data() as PublicUserProfile)
-      .filter(
-        (p) =>
-          p.accountStatus === 'active' &&
-          !p.isHiddenFromDirectory &&
-          isValidFirestoreId(p.uid) &&
-          (isOfficialDesk || p.uid !== input.actorUid)
-      )
-      .map((p) => p.uid);
+    const recipientUids = await fetchAllActiveDirectoryRecipientUids({
+      excludeUid: isOfficialDesk ? undefined : input.actorUid,
+    });
 
     if (recipientUids.length === 0) return;
 

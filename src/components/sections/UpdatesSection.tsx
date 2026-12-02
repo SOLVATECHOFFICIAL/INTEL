@@ -329,7 +329,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
   useActiveBackgroundRefresh({
     enabled: !loading,
     onRefresh: () => loadUpdatesFeed({ mode: 'background', force: true }),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   useLayoutEffect(() => {

@@ -1,5 +1,6 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, type User } from 'firebase/auth';
+import { getDatabase, type Database } from 'firebase/database';
 import {
   doc,
   enableNetwork,
@@ -53,6 +54,12 @@ const configuredFirestoreDbId =
     ? firebaseConfig.firestoreDatabaseId
     : undefined;
 
+const configuredDatabaseUrl =
+  typeof (firebaseConfig as { databaseURL?: string }).databaseURL === 'string' &&
+  (firebaseConfig as { databaseURL?: string }).databaseURL?.trim()
+    ? (firebaseConfig as { databaseURL?: string }).databaseURL!.trim()
+    : undefined;
+
 function createFirestoreClient() {
   try {
     return initializeFirestore(
@@ -96,8 +103,20 @@ function createFirestoreClient() {
   }
 }
 
+function createRealtimeDatabaseClient(): Database | null {
+  if (!configuredDatabaseUrl) {
+    return null;
+  }
+  try {
+    return getDatabase(app, configuredDatabaseUrl);
+  } catch {
+    return null;
+  }
+}
+
 export const db = createFirestoreClient();
 export const auth = getAuth(app);
+export const rtdb = createRealtimeDatabaseClient();
 
 export async function refreshAuthSessionToken(
   expectedUid?: string

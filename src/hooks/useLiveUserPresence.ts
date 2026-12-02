@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
 import {
+  resolveSharedPresenceUidByUsername,
   subscribeSharedMemberPresence,
   subscribeSharedMemberPresenceByUsername,
 } from '../services/firestoreFoundation';
+import { subscribeRtdbMemberPresence } from '../services/rtdbPresence';
 import type { PublicProfileProjection } from '../types/database';
 import { extractTimestampMs } from '../utils/contextualSearch';
 import {
   formatUserPresenceStatus,
   getCalibratedPresenceNowMs,
+  mergeRtdbAndFirestorePresence,
   PRESENCE_SCAN_INTERVAL_MS,
   type FormattedPresenceStatus,
   type PresenceCapableProfile,
+  type RtdbPresenceRecord,
 } from '../utils/presence';
 
 // Single shared 2-second clock ticker across the entire UI (avoids per-card intervals)
@@ -54,6 +58,7 @@ export interface UseLiveUserPresenceOptions {
   targetUsername?: string | null;
   fallbackProfile?: PresenceCapableProfile | null;
   disabled?: boolean;
+  skipFirestoreSubscription?: boolean;
 }
 
 export interface LiveUserPresenceResult {
@@ -67,6 +72,7 @@ export function useLiveUserPresence({
   targetUsername = null,
   fallbackProfile = null,
   disabled = false,
+  skipFirestoreSubscription = false,
 }: UseLiveUserPresenceOptions): LiveUserPresenceResult {
   const normalizedUsername = targetUsername?.trim().toLowerCase() || null;
   const subKey = targetUid
@@ -79,9 +85,40 @@ export function useLiveUserPresence({
     key: string;
     projection: PublicProfileProjection | null;
   } | null>(null);
+  const [rtdbState, setRtdbState] = useState<{
+    uid: string;
+    record: RtdbPresenceRecord | null;
+  } | null>(null);
+  const [resolvedByUsername, setResolvedByUsername] = useState<{
+    username: string;
+    uid: string | null;
+  } | null>(null);
   const [nowMs, setNowMs] = useState<number>(() =>
     getCalibratedPresenceNowMs()
   );
+
+  const matchedLive =
+    subKey && liveState?.key === subKey ? liveState.projection : null;
+  const resolvedRtdbUid =
+    targetUid ||
+    (normalizedUsername && resolvedByUsername?.username === normalizedUsername
+      ? resolvedByUsername.uid
+      : null);
+
+  useEffect(() => {
+    if (disabled || targetUid || !normalizedUsername) return;
+    let active = true;
+    void resolveSharedPresenceUidByUsername(normalizedUsername)
+      .then((uid) => {
+        if (active) {
+          setResolvedByUsername({ username: normalizedUsername, uid });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [disabled, targetUid, normalizedUsername]);
 
   useEffect(() => {
     if (disabled || !subKey) return;
@@ -91,14 +128,16 @@ export function useLiveUserPresence({
       setLiveState({ key: subKey, projection });
       setNowMs(getCalibratedPresenceNowMs());
     };
-    const unsubPresence = targetUid
-      ? subscribeSharedMemberPresence(targetUid, onSnapshotUpdate)
-      : normalizedUsername
-        ? subscribeSharedMemberPresenceByUsername(
-            normalizedUsername,
-            onSnapshotUpdate
-          )
-        : () => {};
+    const unsubPresence = skipFirestoreSubscription
+      ? () => {}
+      : targetUid
+        ? subscribeSharedMemberPresence(targetUid, onSnapshotUpdate)
+        : normalizedUsername
+          ? subscribeSharedMemberPresenceByUsername(
+              normalizedUsername,
+              onSnapshotUpdate
+            )
+          : () => {};
     const unsubTick = subscribePresenceClockTick((nextNow) => {
       if (active) setNowMs(nextNow);
     });
@@ -107,7 +146,21 @@ export function useLiveUserPresence({
       unsubPresence();
       unsubTick();
     };
-  }, [subKey, targetUid, normalizedUsername, disabled]);
+  }, [subKey, targetUid, normalizedUsername, disabled, skipFirestoreSubscription]);
+
+  useEffect(() => {
+    if (disabled || !resolvedRtdbUid) return;
+    let active = true;
+    const unsubRtdb = subscribeRtdbMemberPresence(resolvedRtdbUid, (record) => {
+      if (!active) return;
+      setRtdbState({ uid: resolvedRtdbUid, record });
+      setNowMs(getCalibratedPresenceNowMs());
+    });
+    return () => {
+      active = false;
+      unsubRtdb();
+    };
+  }, [disabled, resolvedRtdbUid]);
 
   if (disabled) {
     return {
@@ -122,10 +175,7 @@ export function useLiveUserPresence({
     };
   }
 
-  const matchedLive =
-    subKey && liveState?.key === subKey ? liveState.projection : null;
-
-  const effectiveProfile: PresenceCapableProfile | null = (() => {
+  const firestoreEffectiveProfile: PresenceCapableProfile | null = (() => {
     if (matchedLive && fallbackProfile) {
       const liveMs = extractTimestampMs(matchedLive.lastSeenAt) ?? 0;
       const fallbackMs = extractTimestampMs(fallbackProfile.lastSeenAt) ?? 0;
@@ -142,6 +192,16 @@ export function useLiveUserPresence({
     }
     return matchedLive ?? fallbackProfile;
   })();
+
+  const matchedRtdb =
+    resolvedRtdbUid && rtdbState && rtdbState.uid === resolvedRtdbUid
+      ? rtdbState.record
+      : null;
+
+  const effectiveProfile = mergeRtdbAndFirestorePresence(
+    matchedRtdb,
+    firestoreEffectiveProfile
+  );
 
   const status = formatUserPresenceStatus(effectiveProfile, nowMs);
 

@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 import type { User } from 'firebase/auth';
 import type {
   NotificationItem,
+  PlatformSetting,
   PublicUserProfile,
   UserRoleRecord,
 } from '../types/database';
@@ -25,6 +26,7 @@ export interface FirebaseContextValue {
   user: User | null;
   profile: PublicUserProfile | null;
   roleRecord: UserRoleRecord | null;
+  platformSettings: PlatformSetting | null;
   effectiveTier: EffectiveAccountTier;
   isSuspended: boolean;
   unreadNotificationsCount: number;
@@ -65,6 +67,7 @@ export const FirebaseContext = createContext<FirebaseContextValue>({
   user: null,
   profile: null,
   roleRecord: null,
+  platformSettings: null,
   effectiveTier: 'guest',
   isSuspended: false,
   unreadNotificationsCount: 0,

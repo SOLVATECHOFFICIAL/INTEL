@@ -51,7 +51,6 @@ import {
   type SearchSuggestionItem,
 } from '../utils/contextualSearch';
 import { computeOptimisticReactionToggle } from '../utils/optimisticInteractions';
-import { PRESENCE_SCAN_INTERVAL_MS } from '../utils/presence';
 import { GuestPromptCard } from './auth/GuestPromptCard';
 import { AvatarMedia } from './media/FirestoreImage';
 import { PostCard } from './posts/PostCard';
@@ -585,7 +584,7 @@ export const ContextualSearchBar: React.FC<ContextualSearchBarProps> = ({
         .finally(() => {
           scanning = false;
         });
-    }, PRESENCE_SCAN_INTERVAL_MS);
+    }, 30_000);
 
     return () => {
       active = false;

@@ -2,9 +2,11 @@ import {
   collection,
   deleteField,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -12,6 +14,8 @@ import {
   where,
   writeBatch,
   type FieldValue,
+  type Query,
+  type QuerySnapshot,
   type WriteBatch,
 } from 'firebase/firestore';
 import {
@@ -63,6 +67,7 @@ import {
 } from '../utils/adminPermissions';
 import {
   canRevealAnonymousAuthor,
+  isFirebaseErrorCode,
   toPublicProfileProjection,
 } from '../utils/authValidation';
 import { validateTrustedContactWhatsapp } from '../utils/trustedDirectory';
@@ -115,9 +120,38 @@ import {
   notifyUsersOfImportantCampusPost,
 } from './socialPosts';
 import {
+  fetchAllActiveDirectoryRecipientUids,
+} from './firestoreFoundation';
+import {
   triggerBestEffortPushBroadcast,
   triggerBestEffortPushDispatch,
 } from './webPush';
+
+async function getDocsWithOrderFallback(
+  orderedQuery: Query,
+  fallbackQuery: Query
+): Promise<QuerySnapshot> {
+  try {
+    return await getDocs(orderedQuery);
+  } catch (err) {
+    if (
+      isFirebaseErrorCode(err, 'failed-precondition') ||
+      isFirebaseErrorCode(err, 'invalid-argument')
+    ) {
+      return await getDocs(fallbackQuery);
+    }
+    throw err;
+  }
+}
+
+async function safeGetServerCount(q: Query): Promise<number | null> {
+  try {
+    const snap = await getCountFromServer(q);
+    return snap.data().count;
+  } catch {
+    return null;
+  }
+}
 
 function sortByCreatedAtDesc<T extends { createdAt: unknown }>(items: T[]): T[] {
   return [...items].sort((a, b) => {
@@ -229,16 +263,69 @@ export async function fetchPlatformOverviewData(input: {
     isFullAdmin && canRevealAnonymousAuthor(auth.currentUser);
 
   try {
-    const usersQuery = query(
+    const usersOrderedQuery = query(
+      collection(db, COLLECTION_NAMES.users),
+      where('isHiddenFromDirectory', '==', false),
+      orderBy('createdAt', 'desc'),
+      limit(500)
+    );
+    const usersFallbackQuery = query(
       collection(db, COLLECTION_NAMES.users),
       where('isHiddenFromDirectory', '==', false),
       limit(500)
     );
 
+    const oppsOrderedQuery = isFullAdmin
+      ? query(
+          collection(db, COLLECTION_NAMES.opportunities),
+          orderBy('createdAt', 'desc'),
+          limit(250)
+        )
+      : query(
+          collection(db, COLLECTION_NAMES.opportunities),
+          where('status', 'in', ['active', 'expired']),
+          orderBy('createdAt', 'desc'),
+          limit(250)
+        );
+    const oppsFallbackQuery = isFullAdmin
+      ? query(collection(db, COLLECTION_NAMES.opportunities), limit(250))
+      : query(
+          collection(db, COLLECTION_NAMES.opportunities),
+          where('status', 'in', ['active', 'expired']),
+          limit(250)
+        );
+
+    const eventsOrderedQuery = isFullAdmin
+      ? query(
+          collection(db, COLLECTION_NAMES.events),
+          orderBy('eventDate', 'asc'),
+          limit(250)
+        )
+      : query(
+          collection(db, COLLECTION_NAMES.events),
+          where('published', '==', true),
+          orderBy('eventDate', 'asc'),
+          limit(250)
+        );
+    const eventsFallbackQuery = isFullAdmin
+      ? query(collection(db, COLLECTION_NAMES.events), limit(250))
+      : query(
+          collection(db, COLLECTION_NAMES.events),
+          where('published', '==', true),
+          limit(250)
+        );
+
     const [
       usersSnap,
-      postsSnap,
-      anonPostsSnap,
+      postsCountServer,
+      anonPostsCountServer,
+      totalUsersServer,
+      totalListingsServer,
+      pendingListingsServer,
+      totalReportsServer,
+      pendingReportsServer,
+      postsSnapFallback,
+      anonPostsSnapFallback,
       listingsSnap,
       oppsSnap,
       eventsSnap,
@@ -247,41 +334,69 @@ export async function fetchPlatformOverviewData(input: {
       adminLogs,
       anonLogs,
     ] = await Promise.all([
-      getDocs(usersQuery),
+      getDocsWithOrderFallback(usersOrderedQuery, usersFallbackQuery),
+      safeGetServerCount(
+        query(collection(db, COLLECTION_NAMES.posts), where('status', '==', 'published'))
+      ),
+      safeGetServerCount(
+        query(
+          collection(db, COLLECTION_NAMES.anonymousPosts),
+          where('status', '==', 'published')
+        )
+      ),
+      safeGetServerCount(
+        query(
+          collection(db, COLLECTION_NAMES.users),
+          where('isHiddenFromDirectory', '==', false)
+        )
+      ),
+      safeGetServerCount(collection(db, COLLECTION_NAMES.marketplaceListings)),
+      safeGetServerCount(
+        query(
+          collection(db, COLLECTION_NAMES.marketplaceListings),
+          where('approvalStatus', '==', 'pending_approval')
+        )
+      ),
+      safeGetServerCount(collection(db, COLLECTION_NAMES.anonymousReports)),
+      safeGetServerCount(
+        query(
+          collection(db, COLLECTION_NAMES.anonymousReports),
+          where('status', '==', 'pending')
+        )
+      ),
+      // Lightweight fallback counts only if getCountFromServer isn't available
       getDocs(
         query(
           collection(db, COLLECTION_NAMES.posts),
           where('status', '==', 'published'),
-          limit(500)
+          limit(100)
         )
-      ),
+      ).catch(() => null),
       getDocs(
         query(
           collection(db, COLLECTION_NAMES.anonymousPosts),
           where('status', '==', 'published'),
-          limit(500)
+          limit(100)
         )
+      ).catch(() => null),
+      getDocsWithOrderFallback(
+        query(
+          collection(db, COLLECTION_NAMES.marketplaceListings),
+          orderBy('createdAt', 'desc'),
+          limit(300)
+        ),
+        query(collection(db, COLLECTION_NAMES.marketplaceListings), limit(300))
       ),
-      getDocs(query(collection(db, COLLECTION_NAMES.marketplaceListings), limit(500))),
-      getDocs(
-        isFullAdmin
-          ? query(collection(db, COLLECTION_NAMES.opportunities), limit(250))
-          : query(
-              collection(db, COLLECTION_NAMES.opportunities),
-              where('status', 'in', ['active', 'expired']),
-              limit(250)
-            )
+      getDocsWithOrderFallback(oppsOrderedQuery, oppsFallbackQuery),
+      getDocsWithOrderFallback(eventsOrderedQuery, eventsFallbackQuery),
+      getDocsWithOrderFallback(
+        query(
+          collection(db, COLLECTION_NAMES.anonymousReports),
+          orderBy('createdAt', 'desc'),
+          limit(250)
+        ),
+        query(collection(db, COLLECTION_NAMES.anonymousReports), limit(250))
       ),
-      getDocs(
-        isFullAdmin
-          ? query(collection(db, COLLECTION_NAMES.events), limit(250))
-          : query(
-              collection(db, COLLECTION_NAMES.events),
-              where('published', '==', true),
-              limit(250)
-            )
-      ),
-      getDocs(query(collection(db, COLLECTION_NAMES.anonymousReports), limit(250))),
       isFullAdmin ? fetchBadgeAuditLogs(15).catch(() => []) : Promise.resolve([]),
       isFullAdmin ? fetchAdminAuditLogs(15).catch(() => []) : Promise.resolve([]),
       canReadAnonAudits ? fetchAnonymousAuditLogs(10).catch(() => []) : Promise.resolve([]),
@@ -299,15 +414,37 @@ export async function fetchPlatformOverviewData(input: {
     const events = eventsSnap.docs.map((item) => item.data() as CampusEvent);
     const reports = reportsSnap.docs.map((item) => item.data() as AnonymousReport);
 
-    const stats = computePlatformOverviewStats({
+    const ordinaryPostsCount =
+      postsCountServer ?? (postsSnapFallback?.size ?? 0);
+    const anonymousPostsCount =
+      anonPostsCountServer ?? (anonPostsSnapFallback?.size ?? 0);
+
+    const baseStats = computePlatformOverviewStats({
       profiles: visibleProfiles,
-      ordinaryPostsCount: postsSnap.size,
-      anonymousPostsCount: anonPostsSnap.size,
+      ordinaryPostsCount,
+      anonymousPostsCount,
       listings,
       opportunities,
       events,
       reports,
     });
+
+    const stats: PlatformOverviewStats = {
+      ...baseStats,
+      totalMembers: totalUsersServer ?? baseStats.totalMembers,
+      activeMembers:
+        totalUsersServer !== null
+          ? Math.max(0, totalUsersServer - baseStats.suspendedMembers)
+          : baseStats.activeMembers,
+      totalMarketplaceListings:
+        totalListingsServer ?? baseStats.totalMarketplaceListings,
+      pendingMarketplaceApprovals:
+        pendingListingsServer ?? baseStats.pendingMarketplaceApprovals,
+      totalFlaggedReports:
+        totalReportsServer ?? baseStats.totalFlaggedReports,
+      pendingFlaggedReports:
+        pendingReportsServer ?? baseStats.pendingFlaggedReports,
+    };
 
     const unifiedAudits: UnifiedAuditEntry[] = [
       ...badgeLogs.map((data) => ({
@@ -468,7 +605,12 @@ export async function fetchAdminMarketplaceDirectory(): Promise<
   AdminMarketplaceItem[]
 > {
   try {
-    const snap = await getDocs(
+    const snap = await getDocsWithOrderFallback(
+      query(
+        collection(db, COLLECTION_NAMES.marketplaceListings),
+        orderBy('createdAt', 'desc'),
+        limit(150)
+      ),
       query(collection(db, COLLECTION_NAMES.marketplaceListings), limit(150))
     );
     const listings = sortByCreatedAtDesc(
@@ -714,35 +856,64 @@ export async function fetchAdminCommunityContentBundle(): Promise<{
       anonCommentsSnap,
       anonReportsSnap,
     ] = await Promise.all([
-      getDocs(
+      getDocsWithOrderFallback(
+        query(
+          collection(db, COLLECTION_NAMES.posts),
+          where('status', '==', 'published'),
+          orderBy('createdAt', 'desc'),
+          limit(80)
+        ),
         query(
           collection(db, COLLECTION_NAMES.posts),
           where('status', '==', 'published'),
           limit(80)
         )
       ),
-      getDocs(
+      getDocsWithOrderFallback(
+        query(
+          collection(db, COLLECTION_NAMES.anonymousPosts),
+          where('status', '==', 'published'),
+          orderBy('createdAt', 'desc'),
+          limit(80)
+        ),
         query(
           collection(db, COLLECTION_NAMES.anonymousPosts),
           where('status', '==', 'published'),
           limit(80)
         )
       ),
-      getDocs(
+      getDocsWithOrderFallback(
+        query(
+          collection(db, COLLECTION_NAMES.postComments),
+          where('status', '==', 'published'),
+          orderBy('createdAt', 'desc'),
+          limit(100)
+        ),
         query(
           collection(db, COLLECTION_NAMES.postComments),
           where('status', '==', 'published'),
           limit(100)
         )
       ),
-      getDocs(
+      getDocsWithOrderFallback(
+        query(
+          collection(db, COLLECTION_NAMES.anonymousComments),
+          where('status', '==', 'published'),
+          orderBy('createdAt', 'desc'),
+          limit(100)
+        ),
         query(
           collection(db, COLLECTION_NAMES.anonymousComments),
           where('status', '==', 'published'),
           limit(100)
         )
       ),
-      getDocs(
+      getDocsWithOrderFallback(
+        query(
+          collection(db, COLLECTION_NAMES.anonymousReports),
+          orderBy('createdAt', 'desc'),
+          limit(250)
+        ),
         query(collection(db, COLLECTION_NAMES.anonymousReports), limit(250))
       ),
     ]);
@@ -850,10 +1021,30 @@ export async function resolveAnonymousReportWithAudit(input: {
         }
       }
       if (commentToDelete) {
+        let threadComments: AnonymousComment[] = [commentToDelete];
+        if (isValidFirestoreId(commentToDelete.postId)) {
+          const threadSnap = await getDocs(
+            query(
+              collection(db, COLLECTION_NAMES.anonymousComments),
+              where('postId', '==', commentToDelete.postId),
+              where('status', '==', 'published'),
+              limit(200)
+            )
+          ).catch(() => null);
+          if (threadSnap && !threadSnap.empty) {
+            threadComments = threadSnap.docs.map(
+              (item) => item.data() as AnonymousComment
+            );
+          } else if (input.allAnonymousComments?.length) {
+            threadComments = [...input.allAnonymousComments];
+          }
+        } else if (input.allAnonymousComments?.length) {
+          threadComments = [...input.allAnonymousComments];
+        }
         await adminDeleteCommentWithAudit({
           kind: 'anonymousPosts',
           comment: commentToDelete,
-          allCommentsInSameKind: input.allAnonymousComments ?? [commentToDelete],
+          allCommentsInSameKind: threadComments,
           actorUid: input.actorUid,
           actorRole: input.actorRole,
           reason: cleanNote || `Removed via anonymous report (${input.report.reason}).`,
@@ -1150,7 +1341,12 @@ export async function adminTogglePostFlagsWithAudit(input: {
 
 export async function fetchAllOpportunities(): Promise<Opportunity[]> {
   try {
-    const snap = await getDocs(
+    const snap = await getDocsWithOrderFallback(
+      query(
+        collection(db, COLLECTION_NAMES.opportunities),
+        orderBy('createdAt', 'desc'),
+        limit(150)
+      ),
       query(collection(db, COLLECTION_NAMES.opportunities), limit(150))
     );
     return sortByCreatedAtDesc(
@@ -1167,7 +1363,13 @@ export async function fetchAllOpportunities(): Promise<Opportunity[]> {
 
 export async function fetchPublishedOpportunities(): Promise<Opportunity[]> {
   try {
-    const snap = await getDocs(
+    const snap = await getDocsWithOrderFallback(
+      query(
+        collection(db, COLLECTION_NAMES.opportunities),
+        where('status', 'in', ['active', 'expired']),
+        orderBy('createdAt', 'desc'),
+        limit(150)
+      ),
       query(
         collection(db, COLLECTION_NAMES.opportunities),
         where('status', 'in', ['active', 'expired']),
@@ -1588,23 +1790,7 @@ export async function broadcastOpportunityNotification(input: {
     );
   }
 
-  const usersSnap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.users),
-      where('isHiddenFromDirectory', '==', false),
-      limit(400)
-    )
-  );
-
-  const recipientUids = usersSnap.docs
-    .map((item) => item.data() as PublicUserProfile)
-    .filter(
-      (p) =>
-        p.accountStatus === 'active' &&
-        !p.isHiddenFromDirectory &&
-        isValidFirestoreId(p.uid)
-    )
-    .map((p) => p.uid);
+  const recipientUids = await fetchAllActiveDirectoryRecipientUids();
 
   const categoryLabel = getOpportunityCategoryLabel(input.opportunity.category);
   const formattedDeadline = expiresMs
@@ -1783,7 +1969,12 @@ export async function deleteOpportunityRecord(input: {
 
 export async function fetchAllCampusEvents(): Promise<CampusEvent[]> {
   try {
-    const snap = await getDocs(
+    const snap = await getDocsWithOrderFallback(
+      query(
+        collection(db, COLLECTION_NAMES.events),
+        orderBy('eventDate', 'asc'),
+        limit(120)
+      ),
       query(collection(db, COLLECTION_NAMES.events), limit(120))
     );
     return snap.docs
@@ -2287,23 +2478,7 @@ export async function broadcastCampusEventNotification(input: {
     );
   }
 
-  const usersSnap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.users),
-      where('isHiddenFromDirectory', '==', false),
-      limit(400)
-    )
-  );
-
-  const recipientUids = usersSnap.docs
-    .map((item) => item.data() as PublicUserProfile)
-    .filter(
-      (p) =>
-        p.accountStatus === 'active' &&
-        !p.isHiddenFromDirectory &&
-        isValidFirestoreId(p.uid)
-    )
-    .map((p) => p.uid);
+  const recipientUids = await fetchAllActiveDirectoryRecipientUids();
 
   const categoryLabel = getEventCategoryLabel(input.event.category);
   const whenSummary = formatEventDateTimeRange(input.event);
@@ -2896,7 +3071,12 @@ export async function deleteTrustedContactWithAudit(input: {
 
 export async function fetchAdminAuditLogs(maxItems = 80): Promise<AdminAuditLog[]> {
   try {
-    const snap = await getDocs(
+    const snap = await getDocsWithOrderFallback(
+      query(
+        collection(db, COLLECTION_NAMES.adminAuditLogs),
+        orderBy('createdAt', 'desc'),
+        limit(maxItems)
+      ),
       query(collection(db, COLLECTION_NAMES.adminAuditLogs), limit(maxItems))
     );
     return sortByCreatedAtDesc(
@@ -3116,23 +3296,7 @@ export async function broadcastOfficialAnnouncementNotification(input: {
     throw new Error('Announcement message must be at least 5 characters.');
   }
 
-  const usersSnap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.users),
-      where('isHiddenFromDirectory', '==', false),
-      limit(400)
-    )
-  );
-
-  const recipientUids = usersSnap.docs
-    .map((item) => item.data() as PublicUserProfile)
-    .filter(
-      (p) =>
-        p.accountStatus === 'active' &&
-        !p.isHiddenFromDirectory &&
-        isValidFirestoreId(p.uid)
-    )
-    .map((p) => p.uid);
+  const recipientUids = await fetchAllActiveDirectoryRecipientUids();
 
   const announcementId = generateFirestoreDocId(COLLECTION_NAMES.notifications);
   const targetPath = resolveAnnouncementTargetPath(input.targetRoute);

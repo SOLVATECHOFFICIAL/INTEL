@@ -190,6 +190,7 @@ export interface PlatformOverviewStats {
   totalMembers: number;
   activeMembers: number;
   verifiedMembers: number;
+  dualVerifiedModerators: number;
   moderators: number;
   ordinaryMembers: number;
   supremeAdmins: number;
@@ -231,6 +232,7 @@ export function computePlatformOverviewStats(input: {
   const nowMs = input.nowMs ?? Date.now();
 
   let verifiedMembers = 0;
+  let dualVerifiedModerators = 0;
   let moderators = 0;
   let ordinaryMembers = 0;
   let supremeAdmins = 0;
@@ -242,6 +244,9 @@ export function computePlatformOverviewStats(input: {
     }
     if (profile.badge !== 'verified' && profile.isVerified === true) {
       verifiedMembers += 1;
+      if (profile.badge === 'moderator') {
+        dualVerifiedModerators += 1;
+      }
     }
     switch (profile.badge) {
       case 'verified':
@@ -329,6 +334,7 @@ export function computePlatformOverviewStats(input: {
     totalMembers: input.profiles.length,
     activeMembers,
     verifiedMembers,
+    dualVerifiedModerators,
     moderators,
     ordinaryMembers,
     supremeAdmins,

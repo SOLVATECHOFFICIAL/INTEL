@@ -7,9 +7,15 @@ import {
   type ReactNode,
 } from 'react';
 import type { User } from 'firebase/auth';
-import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
+import {
+  doc,
+  onSnapshot,
+  type DocumentData,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
 import {
   auth,
+  db,
   ensureVerifiedEmailTokenClaim,
   reconnectFirestoreNetwork,
   testConnection,
@@ -50,9 +56,11 @@ import {
 } from '../services/firestoreFoundation';
 import { syncOwnAnonymousLikesReceivedCount } from '../services/socialPosts';
 import {
+  COLLECTION_NAMES,
   isValidFirestoreId,
   type NotificationEventType,
   type NotificationItem,
+  type PlatformSetting,
   type PublicUserProfile,
   type UserRoleRecord,
 } from '../types/database';
@@ -103,6 +111,8 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
   const [, setAuthUserVersion] = useState(0);
   const [profile, setProfile] = useState<PublicUserProfile | null>(null);
   const [roleRecord, setRoleRecord] = useState<UserRoleRecord | null>(null);
+  const [platformSettings, setPlatformSettings] =
+    useState<PlatformSetting | null>(null);
   const [roleSyncedUid, setRoleSyncedUid] = useState<string | null>(null);
   const [profileSyncedUid, setProfileSyncedUid] = useState<string | null>(null);
   const [liveNotifications, setLiveNotifications] = useState<NotificationItem[]>(
@@ -202,6 +212,17 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
     void testConnection().then((result) => {
       applyConnectionResult(result.connected);
     });
+
+    const unsubscribeSettings = onSnapshot(
+      doc(db, COLLECTION_NAMES.platformSettings, 'global'),
+      (snap) => {
+        if (!active) return;
+        setPlatformSettings(
+          snap.exists() ? (snap.data() as PlatformSetting) : null
+        );
+      },
+      () => undefined
+    );
 
     const handleOnline = () => {
       void reconnectFirestoreNetwork().then((result) => {
@@ -365,6 +386,7 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
 
     return () => {
       active = false;
+      unsubscribeSettings();
       unsubscribeAuth();
       pushBroadcastChannel?.close();
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
@@ -1080,6 +1102,7 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
         user,
         profile,
         roleRecord,
+        platformSettings,
         effectiveTier,
         isSuspended,
         unreadNotificationsCount,

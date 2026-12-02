@@ -157,6 +157,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
     roleRecord,
     effectiveTier,
     isSuspended,
+    platformSettings,
     interestCategories,
     followingUsernames,
     refreshVerificationStatus,
@@ -1127,7 +1128,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
       hydratedFeedKey === `${viewerKey}:${activeFeedTab}` &&
       !(activeFeedTab === 'following' && !activeViewerUid),
     onRefresh: () => syncHomeFeedFromNetwork('background'),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   useEffect(() => {
@@ -1274,11 +1275,35 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
     });
   }, [activeFeedTab, updateItems, displayedPostItems, followedUids]);
 
+  const pinnedAnnouncementId =
+    platformSettings?.pinnedAnnouncementPostId?.trim() || null;
+
   const computedActiveStream = useMemo<CombinedHomeStreamEntry[]>(() => {
-    if (activeFeedTab === 'for-you') return combinedForYouStream;
-    if (activeFeedTab === 'latest') return combinedLatestStream;
-    return followingStream;
-  }, [activeFeedTab, combinedForYouStream, combinedLatestStream, followingStream]);
+    const base =
+      activeFeedTab === 'for-you'
+        ? combinedForYouStream
+        : activeFeedTab === 'latest'
+          ? combinedLatestStream
+          : followingStream;
+    if (!pinnedAnnouncementId || base.length <= 1) {
+      return base;
+    }
+    const pinnedIdx = base.findIndex((entry) => {
+      if (entry.id === pinnedAnnouncementId) return true;
+      if (entry.kind === 'post') return entry.item.post.id === pinnedAnnouncementId;
+      if (entry.kind === 'update') return entry.item.update.id === pinnedAnnouncementId;
+      if (entry.kind === 'anonymous') return entry.post.id === pinnedAnnouncementId;
+      return false;
+    });
+    if (pinnedIdx <= 0) return base;
+    return [base[pinnedIdx], ...base.slice(0, pinnedIdx), ...base.slice(pinnedIdx + 1)];
+  }, [
+    activeFeedTab,
+    combinedForYouStream,
+    combinedLatestStream,
+    followingStream,
+    pinnedAnnouncementId,
+  ]);
 
   const displayedStream = useMemo<CombinedHomeStreamEntry[]>(() => {
     if (
@@ -1628,6 +1653,10 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
     effectiveTier === 'guest' ? 'member' : effectiveTier
   ) as UserRole;
 
+  const isAnonymousPaused =
+    platformSettings?.anonymousPostingOpen === false &&
+    effectiveTier !== 'supreme_admin';
+
   const handleComposerAction = async (
     action: 'write' | 'photo' | 'anonymous'
   ) => {
@@ -1648,6 +1677,14 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
     }
 
     if (action === 'anonymous') {
+      if (isAnonymousPaused) {
+        setComposerFeedback({
+          kind: 'suspended',
+          message:
+            'Anonymous posting is temporarily paused by campus administrators.',
+        });
+        return;
+      }
       if (canPostAnonymously) {
         setComposerModal({ mode: 'anonymous' });
       }
@@ -2112,11 +2149,12 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
             {/* Visibly separate Anonymous action */}
             <button
               type="button"
+              disabled={isAnonymousPaused}
               onClick={() => void handleComposerAction('anonymous')}
-              className="lasued-accent-gradient inline-flex min-h-[42px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap shadow-xs transition hover:brightness-110"
+              className="lasued-accent-gradient inline-flex min-h-[42px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap shadow-xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-55"
             >
               <MessageSquare className="h-4 w-4 text-sky-200" aria-hidden="true" />
-              Post Anonymously
+              {isAnonymousPaused ? 'Anonymous Paused' : 'Post Anonymously'}
             </button>
           </div>
 

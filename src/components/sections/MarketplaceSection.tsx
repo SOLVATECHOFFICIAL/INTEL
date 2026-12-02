@@ -161,7 +161,8 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
   onRequireAuth,
   onNavigateProfile,
 }) => {
-  const { user, profile, effectiveTier, isSuspended } = useFirebase();
+  const { user, profile, effectiveTier, isSuspended, platformSettings } =
+    useFirebase();
   const viewerUid = user?.uid ?? null;
   const viewerKey = viewerUid ?? 'guest';
   const initialCache = getMarketplaceSessionSnapshot(viewerKey);
@@ -171,6 +172,9 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
     (effectiveTier === 'moderator' || effectiveTier === 'supreme_admin');
   const isSupremeAdminOrOwner =
     !isSuspended && effectiveTier === 'supreme_admin';
+  const isSubmissionsPaused =
+    platformSettings?.marketplaceSubmissionsOpen === false &&
+    effectiveTier !== 'supreme_admin';
   const actorRole: UserRole = (
     effectiveTier === 'guest' ? 'member' : effectiveTier
   ) as UserRole;
@@ -481,7 +485,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
   useActiveBackgroundRefresh({
     enabled: !loading,
     onRefresh: () => syncMarketplaceFromNetwork('background'),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   // Persistent draft load & autosave for marketplace listing composer
@@ -735,6 +739,13 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
       setErrorMessage('Suspended accounts cannot create marketplace listings.');
       return;
     }
+    if (isSubmissionsPaused) {
+      setShowCreateForm(false);
+      setErrorMessage(
+        'New marketplace submissions are temporarily paused by campus administrators.'
+      );
+      return;
+    }
     setShowGuestPrompt(false);
     if (!showCreateForm && profile?.publicWhatsapp && !whatsappNumber) {
       setWhatsappNumber(profile.publicWhatsapp);
@@ -912,6 +923,12 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
   ) => {
     event.preventDefault();
     if (!user || isSuspended || submitting || compressingPhotos || submitLockRef.current) {
+      return;
+    }
+    if (isSubmissionsPaused) {
+      setErrorMessage(
+        'New marketplace submissions are temporarily paused by campus administrators.'
+      );
       return;
     }
     const validationError = validateCreateForm();
@@ -1295,13 +1312,31 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
 
         <button
           type="button"
+          disabled={isSubmissionsPaused}
           onClick={handleOpenComposer}
-          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#1E88E5] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-[#1565C0]"
+          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#1E88E5] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-[#1565C0] disabled:cursor-not-allowed disabled:opacity-55"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
-          {showCreateForm ? 'Close Form' : 'Post Listing'}
+          {isSubmissionsPaused
+            ? 'Submissions Paused'
+            : showCreateForm
+              ? 'Close Form'
+              : 'Post Listing'}
         </button>
       </div>
+
+      {isSubmissionsPaused && (
+        <div
+          role="status"
+          data-testid="marketplace-submissions-paused-banner"
+          className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            New marketplace listing submissions are temporarily paused by campus administrators. You can still browse existing listings.
+          </span>
+        </div>
+      )}
 
       {showGuestPrompt && (
         <GuestPromptCard
@@ -1334,7 +1369,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
       )}
 
       {/* Seller Listing Form */}
-      {showCreateForm && user && (
+      {showCreateForm && user && !isSubmissionsPaused && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
             <h3 className="font-display text-base font-bold text-[#0B1A2E] dark:text-slate-100">

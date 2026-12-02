@@ -282,7 +282,7 @@ export const OpportunitiesSection: React.FC<OpportunitiesSectionProps> = ({
   useActiveBackgroundRefresh({
     enabled: !loading && hydratedViewerKey === viewerKey,
     onRefresh: () => syncOpportunitiesFromNetwork('background'),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   const effectiveSelectedId = onSelectOpportunity

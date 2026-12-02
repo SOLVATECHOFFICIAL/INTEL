@@ -26,11 +26,10 @@ import {
 import { formatAdminAuditActionLabel } from '../../utils/adminPermissions';
 import { formatFirestoreOrAppError } from '../../utils/authValidation';
 import { extractTimestampMs } from '../../utils/contextualSearch';
+import { useLiveUserPresence } from '../../hooks/useLiveUserPresence';
 import {
-  formatUserPresenceStatus,
   getCalibratedPresenceNowMs,
   isUserCurrentlyOnline,
-  PRESENCE_SCAN_INTERVAL_MS,
 } from '../../utils/presence';
 import { ProfileBadgesRow } from '../RoleBadge';
 import { AvatarMedia } from '../media/FirestoreImage';
@@ -60,6 +59,51 @@ function formatDateLabel(value: unknown): string {
     year: 'numeric',
   });
 }
+
+const MemberRowPresenceBadge: React.FC<{
+  profile: AdminManagedMember['profile'];
+}> = ({ profile }) => {
+  const { status: presence } = useLiveUserPresence({
+    targetUid: profile.uid,
+    fallbackProfile: profile,
+    skipFirestoreSubscription: true,
+  });
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 font-semibold ${
+        presence.state === 'online'
+          ? 'text-emerald-700 dark:text-emerald-400'
+          : 'text-slate-500 dark:text-slate-400'
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-1.5 rounded-full ${
+          presence.state === 'online'
+            ? 'bg-emerald-500'
+            : 'bg-slate-400 dark:bg-slate-500'
+        }`}
+      />
+      {presence.state === 'hidden' ? 'Presence hidden' : presence.label}
+    </span>
+  );
+};
+
+const SelectedMemberPresenceLabel: React.FC<{
+  profile: AdminManagedMember['profile'];
+}> = ({ profile }) => {
+  const { status: presence } = useLiveUserPresence({
+    targetUid: profile.uid,
+    fallbackProfile: profile,
+    skipFirestoreSubscription: true,
+  });
+  return (
+    <span>
+      · {presence.state === 'hidden' ? 'Presence hidden' : presence.label}
+    </span>
+  );
+};
 
 export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
   members,
@@ -104,7 +148,7 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
       ) {
         setPresenceNowMs(getCalibratedPresenceNowMs());
       }
-    }, PRESENCE_SCAN_INTERVAL_MS);
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -284,8 +328,6 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
               profile.uid
             );
 
-            const rowPresence = formatUserPresenceStatus(profile, presenceNowMs);
-
             return (
               <div
                 key={profile.uid}
@@ -326,25 +368,7 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
                       {profile.level ? ` · ${profile.level}` : ''}
                     </p>
                     <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span
-                        className={`inline-flex items-center gap-1 font-semibold ${
-                          rowPresence.state === 'online'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            rowPresence.state === 'online'
-                              ? 'bg-emerald-500'
-                              : 'bg-slate-400 dark:bg-slate-500'
-                          }`}
-                        />
-                        {rowPresence.state === 'hidden'
-                          ? 'Presence hidden'
-                          : rowPresence.label}
-                      </span>
+                      <MemberRowPresenceBadge profile={profile} />
                       <span>
                         · Joined {formatDateLabel(profile.createdAt)} · Role:{' '}
                         <span className="font-semibold uppercase">
@@ -481,18 +505,7 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
                             : 'Good standing'}
                         </strong>
                       </span>
-                      <span>
-                        ·{' '}
-                        {(() => {
-                          const detailPresence = formatUserPresenceStatus(
-                            selectedDetails.profile,
-                            presenceNowMs
-                          );
-                          return detailPresence.state === 'hidden'
-                            ? 'Presence hidden'
-                            : detailPresence.label;
-                        })()}
-                      </span>
+                      <SelectedMemberPresenceLabel profile={selectedDetails.profile} />
                       <span>
                         · Joined {formatDateLabel(selectedDetails.profile.createdAt)}
                       </span>

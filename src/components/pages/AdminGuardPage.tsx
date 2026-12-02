@@ -78,7 +78,6 @@ import {
   isUndergroundSupremeAdminUser,
   mapFirebaseAuthError,
 } from '../../utils/authValidation';
-import { PRESENCE_SCAN_INTERVAL_MS } from '../../utils/presence';
 import { ProfileBadgesRow, RoleBadge } from '../RoleBadge';
 import { AdminAuditLogTab } from '../admin/AdminAuditLogTab';
 import { AdminBadgesTab } from '../admin/AdminBadgesTab';
@@ -177,8 +176,22 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
     : 'overview';
 
   const [memberSearchQuery, setMemberSearchQuery] = useState('');
+  const [debouncedMemberSearch, setDebouncedMemberSearch] = useState('');
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
+
+  useEffect(() => {
+    const trimmed = memberSearchQuery.trim();
+    const delayMs = trimmed ? 300 : 0;
+    const timer = window.setTimeout(() => {
+      setDebouncedMemberSearch(trimmed);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [memberSearchQuery]);
+
+  const effectiveMemberSearch = memberSearchQuery.trim()
+    ? debouncedMemberSearch
+    : '';
 
   const [resendingVerification, setResendingVerification] = useState(false);
   const [refreshingSession, setRefreshingSession] = useState(false);
@@ -226,7 +239,7 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
   const actorRole: UserRole =
     effectiveTier === 'supreme_admin' ? 'supreme_admin' : 'moderator';
 
-  const currentLoadKey = `${activeSection}:${actorRole}:${memberSearchQuery}:${refreshToken}`;
+  const currentLoadKey = `${activeSection}:${actorRole}:${effectiveMemberSearch}:${refreshToken}`;
   const loadingSection = hasAccess && loadedKey !== currentLoadKey;
 
   const selectSection = (
@@ -261,7 +274,7 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
       case 'members':
       case 'badges':
         loadPromise = fetchAdminMemberDirectory(
-          memberSearchQuery,
+          effectiveMemberSearch,
           isUndergroundAdmin
         ).then((list) => {
           if (active) setMembers(list);
@@ -329,21 +342,19 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
     activeSection,
     actorRole,
     isUndergroundAdmin,
-    memberSearchQuery,
+    effectiveMemberSearch,
     refreshToken,
     currentLoadKey,
   ]);
 
-  // 2-second background presence scan for Members & Badges tabs
+  // Lightweight 30s background Firestore fallback scan on Members tab (live RTDB updates happen immediately per row)
   const membersRef = React.useRef(members);
   useEffect(() => {
     membersRef.current = members;
   }, [members]);
 
   const memberPresenceScanActive =
-    hasAccess &&
-    (activeSection === 'members' || activeSection === 'badges') &&
-    members.length > 0;
+    hasAccess && activeSection === 'members' && members.length > 0;
 
   useEffect(() => {
     if (!memberPresenceScanActive) return;
@@ -372,7 +383,7 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
         .finally(() => {
           scanning = false;
         });
-    }, PRESENCE_SCAN_INTERVAL_MS);
+    }, 30_000);
 
     return () => {
       active = false;
@@ -796,7 +807,7 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
           {activeSection === 'members' && isFullAdmin && (
             <AdminMembersTab
               members={members}
-              loading={loadingSection}
+              loading={loadingSection && members.length === 0}
               actorUid={user.uid}
               actorRole={actorRole}
               searchQuery={memberSearchQuery}
@@ -823,7 +834,7 @@ export const AdminGuardPage: React.FC<AdminGuardPageProps> = ({
           {activeSection === 'badges' && isFullAdmin && (
             <AdminBadgesTab
               members={members}
-              loading={loadingSection}
+              loading={loadingSection && members.length === 0}
               actorUid={user.uid}
               actorRole={actorRole}
               searchQuery={memberSearchQuery}

@@ -87,7 +87,7 @@ export default async function handler(
   const requestedUids = Array.isArray(body.recipientUids)
     ? Array.from(
         new Set(body.recipientUids.filter((id): id is string => isValidFirestoreId(id)))
-      ).slice(0, 2500)
+      ).slice(0, 10_000)
     : null;
 
   const firstNotifId =

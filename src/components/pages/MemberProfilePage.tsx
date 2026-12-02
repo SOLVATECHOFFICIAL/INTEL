@@ -45,6 +45,7 @@ import {
   type UploadProgressState,
 } from '../../services/mediaStorage';
 import { useActiveBackgroundRefresh } from '../../hooks/useActiveBackgroundRefresh';
+import { useLiveUserPresence } from '../../hooks/useLiveUserPresence';
 import {
   getProfileSessionSnapshot,
   hydrateProfileSnapshot,
@@ -112,7 +113,6 @@ import {
   formatUserPresenceStatus,
   getCalibratedPresenceNowMs,
   isUserCurrentlyOnline,
-  PRESENCE_SCAN_INTERVAL_MS,
 } from '../../utils/presence';
 import { ProfileBadgesRow } from '../RoleBadge';
 import { TikTokFollowButton } from '../TikTokFollowButton';
@@ -635,7 +635,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
       Boolean(effectiveUsername) &&
       Boolean(bundle),
     onRefresh: () => syncProfileFromNetwork('background'),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   const presenceTargetUid =
@@ -716,7 +716,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
     void runPresenceScan();
     const timer = window.setInterval(() => {
       void runPresenceScan();
-    }, PRESENCE_SCAN_INTERVAL_MS);
+    }, 30_000);
 
     return () => {
       active = false;
@@ -863,6 +863,13 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
         })()
       : bundle.profile
     : null;
+
+  const liveHeaderPresence = useLiveUserPresence({
+    targetUid: presenceTargetUid,
+    fallbackProfile: displayedProfile,
+    skipFirestoreSubscription: true,
+    disabled: !hasReadyBundle || !displayedProfile,
+  });
 
   // Lazy load Saved tab ONLY for authenticated profile owner
   useEffect(() => {
@@ -1020,7 +1027,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
         .finally(() => {
           scanning = false;
         });
-    }, PRESENCE_SCAN_INTERVAL_MS);
+    }, 30_000);
 
     return () => {
       active = false;
@@ -1377,7 +1384,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   }
 
   const profile = displayedProfile;
-  const rawPresenceStatus = formatUserPresenceStatus(profile, presenceNowMs);
+  const rawPresenceStatus = liveHeaderPresence.status;
   const presenceStatus =
     bundle.isOwnProfile && presenceBlocked && rawPresenceStatus.state === 'online'
       ? {

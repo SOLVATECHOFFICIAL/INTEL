@@ -23,6 +23,7 @@ import {
   flushOfflinePresenceWithKeepalive,
   updateUserPresenceStatus,
 } from './firestoreFoundation';
+import { markRtdbPresenceOffline } from './rtdbPresence';
 import { cleanupDevicePushBeforeSignOut } from './webPush';
 
 export interface AuthAccountSummary {
@@ -156,6 +157,7 @@ export async function signOutCurrentUser(): Promise<void> {
     await Promise.race([
       Promise.allSettled([
         cleanupDevicePushBeforeSignOut(currentUid),
+        currentUid ? markRtdbPresenceOffline(currentUid) : Promise.resolve(),
         currentUid ? updateUserPresenceStatus(currentUid, false) : Promise.resolve(false),
       ]),
       new Promise<void>((resolve) => {

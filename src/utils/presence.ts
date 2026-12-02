@@ -128,8 +128,48 @@ export function getCalibratedPresenceNowMs(explicitNowMs?: number): number {
 
 export interface PresenceCapableProfile {
   isOnline?: boolean;
+  isRealtimeConnected?: boolean;
   lastSeenAt?: unknown;
   showOnlineStatus?: boolean;
+}
+
+export interface RtdbPresenceRecord {
+  online?: boolean;
+  lastSeen?: unknown;
+}
+
+export function mergeRtdbAndFirestorePresence(
+  rtdbRecord: RtdbPresenceRecord | null | undefined,
+  firestoreProfile: PresenceCapableProfile | null | undefined
+): PresenceCapableProfile | null {
+  if (!firestoreProfile && !rtdbRecord) {
+    return null;
+  }
+  if (firestoreProfile?.showOnlineStatus === false) {
+    return {
+      ...firestoreProfile,
+      isOnline: false,
+      isRealtimeConnected: false,
+    };
+  }
+  if (!rtdbRecord || typeof rtdbRecord.online !== 'boolean') {
+    return firestoreProfile ?? null;
+  }
+
+  const rtdbLastSeenMs = extractTimestampMs(rtdbRecord.lastSeen);
+  const fsLastSeenMs = extractTimestampMs(firestoreProfile?.lastSeenAt);
+  const bestLastSeenMs =
+    rtdbLastSeenMs !== null && fsLastSeenMs !== null
+      ? Math.max(rtdbLastSeenMs, fsLastSeenMs)
+      : (rtdbLastSeenMs ?? fsLastSeenMs ?? null);
+
+  return {
+    ...(firestoreProfile ?? {}),
+    isOnline: rtdbRecord.online,
+    isRealtimeConnected: rtdbRecord.online === true,
+    lastSeenAt: bestLastSeenMs ?? firestoreProfile?.lastSeenAt,
+    showOnlineStatus: firestoreProfile?.showOnlineStatus,
+  };
 }
 
 export type PresenceVisualState = 'online' | 'recent' | 'offline' | 'hidden';
@@ -159,6 +199,9 @@ export function isUserCurrentlyOnline(
   }
   if (profile.isOnline !== true) {
     return false;
+  }
+  if (profile.isRealtimeConnected === true) {
+    return true;
   }
   const lastSeenMs = extractTimestampMs(profile.lastSeenAt);
   if (lastSeenMs === null) {
@@ -214,15 +257,6 @@ export function formatUserPresenceStatus(
   }
 
   const lastSeenMs = extractTimestampMs(profile.lastSeenAt);
-  if (lastSeenMs === null) {
-    return {
-      state: 'offline',
-      label: 'Offline',
-      shortLabel: 'Offline',
-      lastSeenMs: null,
-    };
-  }
-
   const effectiveNow = getCalibratedPresenceNowMs(nowMs);
   if (isUserCurrentlyOnline(profile, effectiveNow)) {
     return {
@@ -230,6 +264,15 @@ export function formatUserPresenceStatus(
       label: 'Online',
       shortLabel: 'Online',
       lastSeenMs,
+    };
+  }
+
+  if (lastSeenMs === null) {
+    return {
+      state: 'offline',
+      label: 'Offline',
+      shortLabel: 'Offline',
+      lastSeenMs: null,
     };
   }
 

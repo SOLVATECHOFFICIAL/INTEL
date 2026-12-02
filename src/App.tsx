@@ -138,6 +138,7 @@ export function App() {
     authReady,
     user,
     profile,
+    platformSettings,
     isSuspended,
     foregroundNotificationToast,
     dismissForegroundNotificationToast,
@@ -701,18 +702,29 @@ export function App() {
     ]
   );
 
-  // Enforce guest-safe views when auth resolves as signed out (e.g. after sign-out)
+  const wasAuthenticatedRef = useRef(false);
+  useEffect(() => {
+    if (user) {
+      wasAuthenticatedRef.current = true;
+    }
+  }, [user]);
+
+  // Enforce guest-safe views when auth resolves as signed out (or after explicit sign-out),
+  // while letting guests arriving directly at ?view=admin or ?view=notifications see the Sign-In prompt.
   useEffect(() => {
     if (!authReady || user) return;
     const currentEntry =
       historyStackRef.current.entries[historyStackRef.current.index];
     if (!currentEntry) return;
-    if (!isProtectedRouteOrTab(currentEntry.destination)) return;
+    const dest = currentEntry.destination;
+    if (!isProtectedRouteOrTab(dest)) return;
+    const isSignInPromptRoute =
+      dest.route === 'admin' || dest.route === 'notifications';
+    if (isSignInPromptRoute && !wasAuthenticatedRef.current) {
+      return;
+    }
 
-    const safeDest = resolveGuestSafeDestination(
-      currentEntry.destination,
-      false
-    );
+    const safeDest = resolveGuestSafeDestination(dest, false);
     handleNavigate(safeDest.route, {
       ...safeDest,
       replace: true,
@@ -1278,6 +1290,22 @@ export function App() {
               </button>
             </div>
           )}
+
+          {showSidebar &&
+            platformSettings?.maintenanceNotice &&
+            platformSettings.maintenanceNotice.trim() && (
+              <div
+                role="status"
+                data-testid="platform-maintenance-banner"
+                className="flex items-start gap-2.5 rounded-xl border border-amber-300/80 bg-amber-50/95 px-4 py-3 text-xs font-medium text-amber-950 shadow-xs dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-100 sm:text-sm"
+              >
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300"
+                  aria-hidden="true"
+                />
+                <span>{platformSettings.maintenanceNotice.trim()}</span>
+              </div>
+            )}
 
           {showSidebar && activeRoute !== 'notifications' && (
             <EmailVerificationBanner variant="banner" />

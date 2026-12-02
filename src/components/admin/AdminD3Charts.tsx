@@ -91,6 +91,11 @@ export const TotalUsersD3Chart: React.FC<{
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
+  const verifiedOnlyCount = Math.max(
+    0,
+    stats.verifiedMembers - (stats.dualVerifiedModerators ?? 0)
+  );
+
   const slices = useMemo<ChartDatum[]>(
     () => [
       {
@@ -102,7 +107,7 @@ export const TotalUsersD3Chart: React.FC<{
       {
         key: 'verified',
         label: 'Verified Members',
-        value: stats.verifiedMembers,
+        value: verifiedOnlyCount,
         color: '#1E88E5',
       },
       {
@@ -120,7 +125,7 @@ export const TotalUsersD3Chart: React.FC<{
     ],
     [
       stats.ordinaryMembers,
-      stats.verifiedMembers,
+      verifiedOnlyCount,
       stats.moderators,
       stats.supremeAdmins,
       isDark,

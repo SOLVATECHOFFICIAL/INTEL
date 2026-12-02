@@ -314,7 +314,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({
   useActiveBackgroundRefresh({
     enabled: !loading && hydratedViewerKey === viewerKey,
     onRefresh: () => syncEventsFromNetwork('background'),
-    baseIntervalMs: 5000,
+    baseIntervalMs: 30_000,
   });
 
   useEffect(() => {

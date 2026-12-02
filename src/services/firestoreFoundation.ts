@@ -17,7 +17,9 @@ import {
   where,
   writeBatch,
   type DocumentData,
+  type Query,
   type QueryDocumentSnapshot,
+  type QuerySnapshot,
   type Unsubscribe,
   type UpdateData,
 } from 'firebase/firestore';
@@ -627,6 +629,23 @@ export function subscribeSharedMemberPresenceByUsername(
     innerUnsub?.();
     innerUnsub = null;
   };
+}
+
+export async function resolveSharedPresenceUidByUsername(
+  rawUsername: string
+): Promise<string | null> {
+  const normalized = normalizeUsername(rawUsername);
+  if (!isValidUsername(normalized)) return null;
+  const cached = usernameToUidPresenceCache.get(normalized);
+  if (cached) return cached;
+  const resolved = await foundationSingleFlight
+    .run(`uid:${normalized}`, () => resolveUsernameToUidInternal(normalized))
+    .catch(() => null);
+  if (resolved?.uid) {
+    usernameToUidPresenceCache.set(normalized, resolved.uid);
+    return resolved.uid;
+  }
+  return null;
 }
 
 export function subscribeSharedMemberPresence(
@@ -3743,10 +3762,36 @@ export async function syncOwnExpiredMarketplaceNotifications(
   }
 }
 
+async function collectAllQueryDocRefs(
+  baseQuery: Query<DocumentData>
+): Promise<Array<ReturnType<typeof doc>>> {
+  const refs: Array<ReturnType<typeof doc>> = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  const PAGE_SIZE = 200;
+
+  while (true) {
+    const q: Query<DocumentData> = cursor
+      ? query(baseQuery, startAfter(cursor), limit(PAGE_SIZE))
+      : query(baseQuery, limit(PAGE_SIZE));
+    const snap: QuerySnapshot<DocumentData> | null = await getDocs(q).catch(
+      () => null
+    );
+    if (!snap || snap.empty) break;
+    for (const item of snap.docs) {
+      refs.push(item.ref);
+    }
+    if (snap.size < PAGE_SIZE) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+
+  return refs;
+}
+
 /**
  * Deletes the authenticated member's own profile, private account data,
- * claimed username reservations, outgoing follows (decrementing target counts),
- * saved posts, and notifications prior to calling Firebase Auth deleteUser().
+ * claimed username reservations, outgoing & incoming follows, saved posts,
+ * notifications, authored posts/comments/reactions/listings/media, and push
+ * subscriptions prior to calling Firebase Auth deleteUser().
  */
 export async function deleteOwnMemberFirestoreData(uid: string): Promise<void> {
   if (!isValidFirestoreId(uid)) {
@@ -3775,79 +3820,128 @@ export async function deleteOwnMemberFirestoreData(uid: string): Promise<void> {
     }
   }
 
-  // Clean up outgoing follows atomically with target followersCount decrements
-  const outgoingFollowsSnap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.follows),
-      where('followerUid', '==', uid),
-      limit(100)
-    )
-  );
+  // Paginate & clean up all outgoing follows atomically with target followersCount decrements
+  let followCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  while (true) {
+    const q: Query<DocumentData> = followCursor
+      ? query(
+          collection(db, COLLECTION_NAMES.follows),
+          where('followerUid', '==', uid),
+          startAfter(followCursor),
+          limit(100)
+        )
+      : query(
+          collection(db, COLLECTION_NAMES.follows),
+          where('followerUid', '==', uid),
+          limit(100)
+        );
+    const outgoingFollowsSnap: QuerySnapshot<DocumentData> = await getDocs(q);
+    if (outgoingFollowsSnap.empty) break;
 
-  for (const edgeDoc of outgoingFollowsSnap.docs) {
-    const edge = edgeDoc.data() as FollowEdge;
-    const followRef = doc(db, COLLECTION_NAMES.follows, edgeDoc.id);
-    const targetRef = doc(db, COLLECTION_NAMES.users, edge.targetUid);
-    await runTransaction(db, async (tx) => {
-      const targetSnap = await tx.get(targetRef);
-      tx.delete(followRef);
-      if (targetSnap.exists()) {
-        const targetData = targetSnap.data() as PublicUserProfile;
-        if ((targetData.followersCount ?? 0) > 0) {
-          tx.update(targetRef, {
-            followersCount: targetData.followersCount - 1,
-            updatedAt: serverTimestamp(),
-          });
+    for (const edgeDoc of outgoingFollowsSnap.docs) {
+      const edge = edgeDoc.data() as FollowEdge;
+      const followRef = doc(db, COLLECTION_NAMES.follows, edgeDoc.id);
+      const targetRef = doc(db, COLLECTION_NAMES.users, edge.targetUid);
+      await runTransaction(db, async (tx) => {
+        const targetSnap = await tx.get(targetRef);
+        tx.delete(followRef);
+        if (targetSnap.exists()) {
+          const targetData = targetSnap.data() as PublicUserProfile;
+          if ((targetData.followersCount ?? 0) > 0) {
+            tx.update(targetRef, {
+              followersCount: targetData.followersCount - 1,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
-      }
-    });
+      });
+    }
+
+    if (outgoingFollowsSnap.size < 100) break;
+    followCursor = outgoingFollowsSnap.docs[outgoingFollowsSnap.docs.length - 1];
   }
 
-  // Delete savedPosts, notifications, and privateUserData subcollections owned by user
-  const [savedSnap, notifSnap, anonHistSnap, pushSubSnap] = await Promise.all([
-    getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.savedPosts),
-        where('ownerUID', '==', uid),
-        limit(100)
-      )
+  // Collect all paginated user-owned documents across collections
+  const [
+    savedRefs,
+    notifRefs,
+    anonHistRefs,
+    pushSubRefs,
+    postRefs,
+    commentRefs,
+    reactionRefs,
+    listingRefs,
+    mediaRefs,
+    incomingFollowRefs,
+  ] = await Promise.all([
+    collectAllQueryDocRefs(
+      query(collection(db, COLLECTION_NAMES.savedPosts), where('ownerUID', '==', uid))
     ),
-    getDocs(
+    collectAllQueryDocRefs(
       query(
         collection(db, COLLECTION_NAMES.notifications),
-        where('recipientUid', '==', uid),
-        limit(100)
+        where('recipientUid', '==', uid)
       )
     ),
-    getDocs(
+    collectAllQueryDocRefs(
       query(
         collection(
           db,
           COLLECTION_NAMES.privateUserData,
           uid,
           SUBCOLLECTION_NAMES.anonymousHistory
-        ),
-        limit(150)
+        )
       )
-    ).catch(() => null),
-    getDocs(
+    ),
+    collectAllQueryDocRefs(
       query(
         collection(
           db,
           COLLECTION_NAMES.privateUserData,
           uid,
           SUBCOLLECTION_NAMES.pushSubscriptions
-        ),
-        limit(50)
+        )
       )
-    ).catch(() => null),
+    ),
+    collectAllQueryDocRefs(
+      query(collection(db, COLLECTION_NAMES.posts), where('ownerUID', '==', uid))
+    ),
+    collectAllQueryDocRefs(
+      query(
+        collection(db, COLLECTION_NAMES.postComments),
+        where('ownerUID', '==', uid)
+      )
+    ),
+    collectAllQueryDocRefs(
+      query(
+        collection(db, COLLECTION_NAMES.postReactions),
+        where('ownerUID', '==', uid)
+      )
+    ),
+    collectAllQueryDocRefs(
+      query(
+        collection(db, COLLECTION_NAMES.marketplaceListings),
+        where('ownerUID', '==', uid)
+      )
+    ),
+    collectAllQueryDocRefs(
+      query(collection(db, COLLECTION_NAMES.mediaImages), where('ownerUID', '==', uid))
+    ),
+    collectAllQueryDocRefs(
+      query(collection(db, COLLECTION_NAMES.follows), where('targetUid', '==', uid))
+    ),
   ]);
 
-  const deleteRefs = [
-    ...savedSnap.docs.map((docItem) => docItem.ref),
-    ...notifSnap.docs.map((docItem) => docItem.ref),
-    ...(anonHistSnap?.docs.map((docItem) => docItem.ref) ?? []),
-    ...(pushSubSnap?.docs.map((docItem) => docItem.ref) ?? []),
+  const deleteRefs: Array<ReturnType<typeof doc>> = [
+    ...savedRefs,
+    ...notifRefs,
+    ...anonHistRefs,
+    ...pushSubRefs,
+    ...postRefs,
+    ...commentRefs,
+    ...reactionRefs,
+    ...listingRefs,
+    ...mediaRefs,
   ];
 
   for (const uname of usernameCandidates) {
@@ -3873,6 +3967,15 @@ export async function deleteOwnMemberFirestoreData(uid: string): Promise<void> {
         batch.delete(ref);
       }
       await batch.commit();
+    }
+
+    // Delete incoming follow edges in a final pass after users/{uid} is deleted
+    for (let i = 0; i < incomingFollowRefs.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const ref of incomingFollowRefs.slice(i, i + CHUNK_SIZE)) {
+        batch.delete(ref);
+      }
+      await batch.commit().catch(() => undefined);
     }
   } catch (error) {
     handleFirestoreError(
@@ -4029,4 +4132,85 @@ export async function resolveUserUidsByUsernames(
 
   return resolved;
 }
+
+/**
+ * Paginates across all non-hidden, active directory member UIDs so campus-wide
+ * announcements, events, opportunities, and official updates never drop users
+ * past a single query limit.
+ */
+export async function fetchAllActiveDirectoryRecipientUids(options?: {
+  excludeUid?: string;
+  maxRecipients?: number;
+}): Promise<string[]> {
+  const maxRecipients = options?.maxRecipients ?? 10_000;
+  const excludeUid = options?.excludeUid;
+  const collected = new Set<string>();
+  const PAGE_SIZE = 400;
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  try {
+    while (collected.size < maxRecipients) {
+      const q: Query<DocumentData> = cursor
+        ? query(
+            collection(db, COLLECTION_NAMES.users),
+            where('isHiddenFromDirectory', '==', false),
+            orderBy('uid'),
+            startAfter(cursor),
+            limit(PAGE_SIZE)
+          )
+        : query(
+            collection(db, COLLECTION_NAMES.users),
+            where('isHiddenFromDirectory', '==', false),
+            orderBy('uid'),
+            limit(PAGE_SIZE)
+          );
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      if (snap.empty) break;
+
+      for (const item of snap.docs) {
+        const p = item.data() as PublicUserProfile;
+        if (
+          p.accountStatus === 'active' &&
+          !p.isHiddenFromDirectory &&
+          isValidFirestoreId(p.uid) &&
+          p.uid !== excludeUid
+        ) {
+          collected.add(p.uid);
+          if (collected.size >= maxRecipients) break;
+        }
+      }
+
+      if (snap.size < PAGE_SIZE) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    return Array.from(collected);
+  } catch (error) {
+    if (
+      !isFirebaseErrorCode(error, 'failed-precondition') &&
+      !isFirebaseErrorCode(error, 'invalid-argument')
+    ) {
+      throw error;
+    }
+
+    // Fallback when composite index [isHiddenFromDirectory ASC, uid ASC] is pending deployment
+    const snap = await getDocs(
+      query(
+        collection(db, COLLECTION_NAMES.users),
+        where('isHiddenFromDirectory', '==', false),
+        limit(Math.min(maxRecipients, 2000))
+      )
+    );
+    return snap.docs
+      .map((item) => item.data() as PublicUserProfile)
+      .filter(
+        (p) =>
+          p.accountStatus === 'active' &&
+          !p.isHiddenFromDirectory &&
+          isValidFirestoreId(p.uid) &&
+          p.uid !== excludeUid
+      )
+      .map((p) => p.uid);
+  }
+}
+
 

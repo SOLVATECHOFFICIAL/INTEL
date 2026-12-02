@@ -94,6 +94,7 @@ import {
 } from './mediaStorage';
 import {
   createSafeMemberNotification,
+  fetchAllActiveDirectoryRecipientUids,
   fetchPublicProfileProjectionsByUids,
   resolveUserUidsByUsernames,
 } from './firestoreFoundation';
@@ -527,25 +528,10 @@ export async function notifyUsersOfImportantCampusPost(input: {
   }
 
   try {
-    const usersSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.users),
-        where('isHiddenFromDirectory', '==', false),
-        limit(400)
-      )
-    );
-
     const isUnderground = isUndergroundSupremeAdminUser(auth.currentUser);
-    const recipientUids = usersSnap.docs
-      .map((item) => item.data() as PublicUserProfile)
-      .filter(
-        (p) =>
-          p.accountStatus === 'active' &&
-          !p.isHiddenFromDirectory &&
-          isValidFirestoreId(p.uid) &&
-          (isUnderground || p.uid !== input.actorUid)
-      )
-      .map((p) => p.uid);
+    const recipientUids = await fetchAllActiveDirectoryRecipientUids({
+      excludeUid: isUnderground ? undefined : input.actorUid,
+    });
 
     if (recipientUids.length === 0) return;
 

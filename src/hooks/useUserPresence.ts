@@ -5,6 +5,7 @@ import {
   flushOfflinePresenceWithKeepalive,
   updateUserPresenceStatus,
 } from '../services/firestoreFoundation';
+import { startRtdbPresenceSession } from '../services/rtdbPresence';
 import {
   PRESENCE_ACTIVITY_THROTTLE_MS,
   PRESENCE_HEARTBEAT_INTERVAL_MS,
@@ -20,11 +21,18 @@ interface UseUserPresenceOptions {
   activeRouteKey: string;
 }
 
+const TOKEN_REFRESH_INTERVAL_MS = 45 * 60 * 1000;
+const FIRESTORE_HEARTBEAT_INTERVAL_MS = Math.max(
+  45_000,
+  PRESENCE_HEARTBEAT_INTERVAL_MS * 3
+);
+
 /**
  * Wires real-time Online / Last Seen presence strictly to live sessions:
- * - Marks Online immediately on sign-in/mount and retries every 2s until confirmed
- * - Keeps Online alive across brief tab/app switches (so multi-account checks stay accurate)
- * - Flushes Offline + REQUEST_TIME via keepalive commit when closing the tab/browser officially
+ * - Connects to Firebase Realtime Database `.info/connected` with server-enforced `onDisconnect()`
+ *   so closing Chrome/app flips presence to Offline + Last Seen instantaneously.
+ * - Syncs Firestore `users/{uid}` on mount, route navigation, visibility resume, periodic heartbeat,
+ *   and official tab close via keepalive REST commit with proactive ID token refresh.
  */
 export function useUserPresence({
   uid,
@@ -48,18 +56,18 @@ export function useUserPresence({
   const cachedTokenRef = useRef<string | null>(null);
   const inFlightRef = useRef(false);
 
-  // Maintain synchronous access to latest Firebase ID token for keepalive close commits
+  // Maintain fresh Firebase ID token for keepalive close commits even on multi-hour sessions
   useEffect(() => {
     if (!shouldTrack || !uid) {
       cachedTokenRef.current = null;
       return;
     }
     let active = true;
-    const syncToken = async () => {
+    const syncToken = async (forceRefresh = false) => {
       const current = auth.currentUser;
       if (!current || current.uid !== uid) return;
       try {
-        const token = await current.getIdToken();
+        const token = await current.getIdToken(forceRefresh);
         if (active && token) {
           cachedTokenRef.current = token;
         }
@@ -67,7 +75,16 @@ export function useUserPresence({
         // Ignore transient token fetch errors
       }
     };
-    void syncToken();
+    void syncToken(false);
+    const refreshTimer = window.setInterval(() => {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.onLine === false
+      ) {
+        return;
+      }
+      void syncToken(true);
+    }, TOKEN_REFRESH_INTERVAL_MS);
     const unsub = onIdTokenChanged(auth, (nextUser) => {
       if (!active) return;
       if (!nextUser || nextUser.uid !== uid) {
@@ -85,6 +102,7 @@ export function useUserPresence({
     });
     return () => {
       active = false;
+      window.clearInterval(refreshTimer);
       unsub();
     };
   }, [shouldTrack, uid]);
@@ -108,6 +126,8 @@ export function useUserPresence({
 
     trackedUidRef.current = uid;
     let disposed = false;
+
+    const stopRtdbSession = startRtdbPresenceSession(uid);
 
     const pushPresence = (online: boolean, force = false) => {
       if (disposed) return;
@@ -139,7 +159,6 @@ export function useUserPresence({
                 .catch(() => undefined);
             }
           } else {
-            // Reset confirmed state so next 2s scan immediately retries
             lastOnlineStateRef.current = null;
           }
         })
@@ -200,8 +219,7 @@ export function useUserPresence({
       void updateUserPresenceStatus(uid, false);
     };
 
-    // 2-second background presence scanner verifying confirmed state & active heartbeat
-    // Stays Online across all pages/tab-switches as long as browser session is open & connected
+    // Background heartbeat verifying Firestore directory projection stays synced alongside instant RTDB
     const scanTimer = window.setInterval(() => {
       if (!isNavigatorOnline()) {
         lastOnlineStateRef.current = false;
@@ -213,8 +231,8 @@ export function useUserPresence({
         document.visibilityState === 'visible';
       const now = Date.now();
       const targetIntervalMs = isVisible
-        ? PRESENCE_HEARTBEAT_INTERVAL_MS
-        : PRESENCE_HEARTBEAT_INTERVAL_MS * 2;
+        ? FIRESTORE_HEARTBEAT_INTERVAL_MS
+        : FIRESTORE_HEARTBEAT_INTERVAL_MS * 2;
 
       if (
         lastOnlineStateRef.current !== true ||
@@ -238,6 +256,7 @@ export function useUserPresence({
 
     return () => {
       disposed = true;
+      stopRtdbSession();
       window.clearInterval(scanTimer);
       window.removeEventListener('pointerdown', handleUserMovement);
       window.removeEventListener('keydown', handleUserMovement);
