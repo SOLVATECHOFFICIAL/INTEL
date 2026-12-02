@@ -207,14 +207,6 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="max-w-[70px] truncate sm:max-w-[110px]">
                 {profile?.fullName?.split(' ')[0] || 'Profile'}
               </span>
-              {showHeaderOnlineDot && (
-                <span
-                  data-testid="header-corner-online-dot"
-                  aria-label="Online"
-                  title="Online"
-                  className="pointer-events-none absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950"
-                />
-              )}
             </button>
           ) : (
             <div className="flex items-center gap-1.5 sm:gap-2">

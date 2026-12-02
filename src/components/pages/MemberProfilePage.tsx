@@ -1880,20 +1880,8 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
               )}
             </div>
 
-            {/* Action Buttons & Right-Corner Global Online Indicator */}
+            {/* Action Buttons */}
             <div className="flex flex-col items-start gap-2 sm:items-end">
-              {presenceStatus.state === 'online' && (
-                <span
-                  data-testid="profile-corner-online-indicator"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800 shadow-xs dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.22)]"
-                  />
-                  <span>Online</span>
-                </span>
-              )}
               <div className="flex flex-wrap items-center gap-2">
               {bundle.isOwnProfile ? (
                 <>
@@ -2059,26 +2047,19 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
               <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
                 @{profile.username}
               </p>
-              {presenceStatus.state !== 'hidden' && (
-                <span
-                  data-testid="profile-presence-status"
-                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                    presenceStatus.state === 'online'
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
+              {presenceStatus.state !== 'hidden' &&
+                presenceStatus.state !== 'online' && (
                   <span
-                    aria-hidden="true"
-                    className={`h-2 w-2 rounded-full ${
-                      presenceStatus.state === 'online'
-                        ? 'bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.22)]'
-                        : 'bg-slate-400 dark:bg-slate-500'
-                    }`}
-                  />
-                  {presenceStatus.label}
-                </span>
-              )}
+                    data-testid="profile-presence-status"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 rounded-full bg-slate-400 dark:bg-slate-500"
+                    />
+                    {presenceStatus.label}
+                  </span>
+                )}
             </div>
             {bundle.isOwnProfile && presenceBlocked && (
               <p

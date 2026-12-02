@@ -1,5 +1,8 @@
 User-agent: *
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png
@@ -15,6 +18,9 @@ Disallow: /*?*view=following*
 
 User-agent: Googlebot
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png
@@ -30,6 +36,9 @@ Disallow: /*?*view=following*
 
 User-agent: Googlebot-Image
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png
@@ -37,6 +46,9 @@ Allow: /pwa-192x192.png
 
 User-agent: Google-Extended
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png
@@ -52,6 +64,9 @@ Disallow: /*?*view=following*
 
 User-agent: OAI-SearchBot
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png
@@ -67,6 +82,9 @@ Disallow: /*?*view=following*
 
 User-agent: GPTBot
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png
@@ -82,6 +100,9 @@ Disallow: /*?*view=following*
 
 User-agent: ClaudeBot
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png
@@ -97,6 +118,9 @@ Disallow: /*?*view=following*
 
 User-agent: PerplexityBot
 Allow: /
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /favicon-48x48.png
 Allow: /og-share.png
 Allow: /lasued-intel.webp
 Allow: /pwa-512x512.png

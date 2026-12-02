@@ -330,6 +330,9 @@ const PRIVATE_DISALLOW_LINES = [
 
 const PUBLIC_ALLOW_LINES = [
   'Allow: /',
+  'Allow: /favicon.ico',
+  'Allow: /favicon.svg',
+  'Allow: /favicon-48x48.png',
   'Allow: /og-share.png',
   'Allow: /lasued-intel.webp',
   'Allow: /pwa-512x512.png',
@@ -350,6 +353,9 @@ export function buildRobotsTxt(origin: string): string {
     '',
     'User-agent: Googlebot-Image',
     'Allow: /',
+    'Allow: /favicon.ico',
+    'Allow: /favicon.svg',
+    'Allow: /favicon-48x48.png',
     'Allow: /og-share.png',
     'Allow: /lasued-intel.webp',
     'Allow: /pwa-512x512.png',
