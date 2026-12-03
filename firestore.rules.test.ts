@@ -1284,3 +1284,61 @@ test('Verified and unverified users across all badge tiers can update profile pi
   assert.doesNotMatch(usernamesBlock, /email_verified|isVerifiedMember/);
 });
 
+test('Every helper function in firestore.rules is reachable from allow rules with zero unused functions', () => {
+  const fnRe = /^\s*function\s+([A-Za-z0-9_]+)\s*\(/gm;
+  const fns = new Map<string, number>();
+  let m: RegExpExecArray | null;
+  while ((m = fnRe.exec(rulesText)) !== null) {
+    fns.set(m[1], m.index);
+  }
+
+  const fnBodies = new Map<string, string>();
+  const fnRanges: Array<[number, number]> = [];
+  for (const [name, idx] of fns.entries()) {
+    const openBrace = rulesText.indexOf('{', idx);
+    let depth = 0;
+    let end = openBrace;
+    for (let i = openBrace; i < rulesText.length; i++) {
+      if (rulesText[i] === '{') depth++;
+      else if (rulesText[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    fnBodies.set(name, rulesText.slice(openBrace, end + 1));
+    fnRanges.push([idx, end + 1]);
+  }
+
+  let outsideFns = rulesText;
+  for (let i = fnRanges.length - 1; i >= 0; i--) {
+    const [start, end] = fnRanges[i];
+    outsideFns = outsideFns.slice(0, start) + outsideFns.slice(end);
+  }
+
+  const reachable = new Set<string>();
+  const queue: string[] = [];
+  for (const name of fns.keys()) {
+    if (new RegExp(`\\b${name}\\s*\\(`).test(outsideFns)) {
+      reachable.add(name);
+      queue.push(name);
+    }
+  }
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const body = fnBodies.get(cur) ?? '';
+    for (const name of fns.keys()) {
+      if (!reachable.has(name) && new RegExp(`\\b${name}\\s*\\(`).test(body)) {
+        reachable.add(name);
+        queue.push(name);
+      }
+    }
+  }
+
+  const unreachable = [...fns.keys()].filter((name) => !reachable.has(name));
+  assert.deepEqual(unreachable, [], `Unreachable functions in firestore.rules: ${unreachable.join(', ')}`);
+});
+
+

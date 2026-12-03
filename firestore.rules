@@ -1303,7 +1303,9 @@ service cloud.firestore {
       return isSupremeAdmin() || (
         isActiveSignedInUser() && (
           scope == 'all_members' ||
-          (scope == 'verified_and_above' && isValidPublishRoleAndBadge(request.auth.uid))
+          (scope == 'verified_and_above' &&
+            (isVerifiedMember() || isModerator()) &&
+            isValidPublishRoleAndBadge(request.auth.uid))
         )
       );
     }
