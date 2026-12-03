@@ -1,0 +1,3145 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // PART 1: SHARED AUTH, BADGE PRIVILEGE LOCKS & VALIDATION BLUEPRINTS
+    //   - Universal active-member checks for profile updates, anonymous posting,
+    //     likes/reactions, saves/bookmarks, comments/replies, follows, and views
+    //   - Strict role/badge privilege gates for Verified, Moderator, and
+    //     Designated Supreme Admin tiers
+    // =========================================================================
+    function isValidId(id) {
+      let val = id;
+      return val is string && val.size() >= 1 && val.size() <= 128 && val.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmailUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isActiveAccount(uid) {
+      return !exists(/databases/$(database)/documents/users/$(uid)) ||
+        !('accountStatus' in get(/databases/$(database)/documents/users/$(uid)).data) ||
+        get(/databases/$(database)/documents/users/$(uid)).data.accountStatus != 'suspended';
+    }
+
+    function isActiveSignedInUser() {
+      return isSupremeAdmin() || (isSignedIn() && isActiveAccount(request.auth.uid));
+    }
+
+    function isOwnerOf(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAnonymousPostingOpen() {
+      return !exists(/databases/$(database)/documents/platformSettings/global) ||
+        !('anonymousPostingOpen' in get(/databases/$(database)/documents/platformSettings/global).data) ||
+        get(/databases/$(database)/documents/platformSettings/global).data.anonymousPostingOpen != false;
+    }
+
+    function isMarketplaceSubmissionsOpen() {
+      return !exists(/databases/$(database)/documents/platformSettings/global) ||
+        !('marketplaceSubmissionsOpen' in get(/databases/$(database)/documents/platformSettings/global).data) ||
+        get(/databases/$(database)/documents/platformSettings/global).data.marketplaceSubmissionsOpen != false;
+    }
+
+    function hasRoleDoc(uid) {
+      return exists(/databases/$(database)/documents/userRoles/$(uid));
+    }
+
+    function roleDoc(uid) {
+      return get(/databases/$(database)/documents/userRoles/$(uid)).data;
+    }
+
+    function isDesignatedSupremeAdminEmail() {
+      return isVerifiedEmailUser() &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email.trim().lower() in [
+          'lasuedintel@gmail.com',
+          'awoyinfasolomon1@gmail.com'
+        ];
+    }
+
+    function isUndergroundSupremeAdminEmail() {
+      return isVerifiedEmailUser() &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email.trim().lower() == 'awoyinfasolomon1@gmail.com';
+    }
+
+    function isAuthorizedAnonymousRevealAdmin() {
+      return isDesignatedSupremeAdminEmail();
+    }
+
+    function isSupremeAdmin() {
+      return isDesignatedSupremeAdminEmail();
+    }
+
+    function isModerator() {
+      return isActiveSignedInUser() &&
+        hasRoleDoc(request.auth.uid) &&
+        (!('isPermanentOwner' in roleDoc(request.auth.uid)) || roleDoc(request.auth.uid).isPermanentOwner == false) &&
+        'role' in roleDoc(request.auth.uid) &&
+        roleDoc(request.auth.uid).role == 'moderator';
+    }
+
+    function isVerifiedMember() {
+      return isActiveSignedInUser() &&
+        hasRoleDoc(request.auth.uid) &&
+        (!('isPermanentOwner' in roleDoc(request.auth.uid)) || roleDoc(request.auth.uid).isPermanentOwner == false) &&
+        'role' in roleDoc(request.auth.uid) && (
+          roleDoc(request.auth.uid).role == 'verified' ||
+          (roleDoc(request.auth.uid).role == 'moderator' &&
+            'isVerified' in roleDoc(request.auth.uid) &&
+            roleDoc(request.auth.uid).isVerified == true)
+        );
+    }
+
+    function currentRoleString() {
+      return isDesignatedSupremeAdminEmail()
+        ? 'supreme_admin'
+        : (hasRoleDoc(request.auth.uid) &&
+            'role' in roleDoc(request.auth.uid) &&
+            (!('isPermanentOwner' in roleDoc(request.auth.uid)) || roleDoc(request.auth.uid).isPermanentOwner == false) &&
+            roleDoc(request.auth.uid).role in ['moderator', 'verified', 'member']
+              ? roleDoc(request.auth.uid).role
+              : 'member');
+    }
+
+    function isValidPublishRoleUserData(uData, rData) {
+      return (!('accountStatus' in uData) || uData.accountStatus == 'active') &&
+        (!('isPermanentOwner' in rData) || rData.isPermanentOwner == false) &&
+        'role' in rData &&
+        rData.role in ['moderator', 'verified'] &&
+        (!('badge' in rData) || rData.badge == rData.role);
+    }
+
+    function isValidPublishRoleAndBadge(uid) {
+      return isDesignatedSupremeAdminEmail() || (
+        exists(/databases/$(database)/documents/users/$(uid)) &&
+        hasRoleDoc(uid) &&
+        isValidPublishRoleUserData(
+          get(/databases/$(database)/documents/users/$(uid)).data,
+          roleDoc(uid)
+        )
+      );
+    }
+
+    function canPublishFeed() {
+      return isActiveSignedInUser() &&
+        isValidPublishRoleAndBadge(request.auth.uid);
+    }
+
+    function canCreateCommunityPostAuth(data) {
+      let uid = request.auth.uid;
+      let isSup = isDesignatedSupremeAdminEmail();
+      return isSignedIn() && (
+        isSup || (
+          data.isOfficial == false &&
+          data.isPinned == false &&
+          data.authorRole in ['moderator', 'verified'] &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          hasRoleDoc(uid) &&
+          isValidPublishRoleUserData(
+            get(/databases/$(database)/documents/users/$(uid)).data,
+            roleDoc(uid)
+          ) &&
+          data.authorRole == roleDoc(uid).role
+        )
+      );
+    }
+
+    function isUsernameOwnedBy(data, uid) {
+      return ('ownerUID' in data && data.ownerUID == uid) ||
+        (!('ownerUID' in data) && 'uid' in data && data.uid == uid);
+    }
+
+    function isEffectiveUsernameOwner(data, uid) {
+      return isUsernameOwnedBy(data, uid) || (
+        (!('ownerUID' in data) || !(data.ownerUID is string) || data.ownerUID == '') &&
+        'uid' in data &&
+        data.uid == uid
+      );
+    }
+
+    function isReservedUsername(username) {
+      return username in [
+        'admin', 'administrator', 'supreme_admin', 'moderator', 'owner',
+        'lasued', 'lasued_intel', 'lasuedintel', 'support', 'help', 'system',
+        'official', 'staff', 'security', 'verify', 'verified', 'anonymous',
+        'unfiltered', 'marketplace', 'trusted_circle', 'trustedcircle',
+        'opportunities', 'events', 'notifications', 'search', 'settings',
+        'account', 'profile', 'login', 'register', 'signup', 'signin',
+        'root', 'null', 'undefined', 'api', 'www'
+      ];
+    }
+
+    function isOptionalShortString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalValidImageId(data, key) {
+      return !(key in data) || (data[key] is string && (data[key] == '' || isValidId(data[key])));
+    }
+
+    function isOptionalValidId(data, key) {
+      return !(key in data) || isValidId(data[key]);
+    }
+
+    function isValidMediaArray(data, key) {
+      return !(key in data) || (
+        data[key] is list &&
+        data[key].size() <= 6 &&
+        (data[key].size() < 1 || (data[key][0] is string && data[key][0].size() <= 512)) &&
+        (data[key].size() < 2 || (data[key][1] is string && data[key][1].size() <= 512)) &&
+        (data[key].size() < 3 || (data[key][2] is string && data[key][2].size() <= 512)) &&
+        (data[key].size() < 4 || (data[key][3] is string && data[key][3].size() <= 512)) &&
+        (data[key].size() < 5 || (data[key][4] is string && data[key][4].size() <= 512)) &&
+        (data[key].size() < 6 || (data[key][5] is string && data[key][5].size() <= 512))
+      );
+    }
+
+    function isAllowedImageMimeType(mime) {
+      return mime in [
+        'image/webp', 'image/jpeg', 'image/jpg', 'image/png',
+        'image/gif', 'image/avif', 'image/bmp', 'image/tiff',
+        'image/svg+xml', 'image/x-icon', 'image/vnd.microsoft.icon',
+        'image/heic', 'image/heif'
+      ];
+    }
+
+    function isValidMediaItemValues(item) {
+      let w = item.width;
+      let h = item.height;
+      let b = item.byteSize;
+      let o = item.order;
+      return item.keys().hasOnly(['imageId', 'caption', 'width', 'height', 'byteSize', 'mimeType', 'order']) &&
+        isValidId(item.imageId) &&
+        isOptionalShortString(item, 'caption', 300) &&
+        w is int && w >= 1 && w <= 4096 &&
+        h is int && h >= 1 && h <= 4096 &&
+        b is int && b >= 1 && b <= 250000 &&
+        isAllowedImageMimeType(item.mimeType) &&
+        o is int && o >= 0 && o <= 3;
+    }
+
+    function isValidMediaItemMap(item) {
+      let m = item;
+      return m is map &&
+        m.keys().hasAll(['imageId', 'width', 'height', 'byteSize', 'mimeType', 'order']) &&
+        isValidMediaItemValues(m);
+    }
+
+    function isValidMediaItemsArray(data, key) {
+      return !(key in data) || isValidMediaItemsList(data[key]);
+    }
+
+    function isValidMediaItemsList(items) {
+      let n = items.size();
+      return items is list &&
+        n <= 4 &&
+        (n < 1 || isValidMediaItemMap(items[0])) &&
+        (n < 2 || isValidMediaItemMap(items[1])) &&
+        (n < 3 || isValidMediaItemMap(items[2])) &&
+        (n < 4 || isValidMediaItemMap(items[3]));
+    }
+
+    function isValidPhotoOnlyMediaItemValues(item) {
+      let w = item.width;
+      let h = item.height;
+      let b = item.byteSize;
+      let o = item.order;
+      return item.keys().hasOnly(['imageId', 'caption', 'width', 'height', 'byteSize', 'mimeType', 'order']) &&
+        (!('caption' in item) || item.caption == '') &&
+        isValidId(item.imageId) &&
+        w is int && w >= 1 && w <= 4096 &&
+        h is int && h >= 1 && h <= 4096 &&
+        b is int && b >= 1 && b <= 250000 &&
+        isAllowedImageMimeType(item.mimeType) &&
+        o is int && o >= 0 && o <= 3;
+    }
+
+    function isValidPhotoOnlyMediaItemMap(item) {
+      let m = item;
+      return m is map &&
+        m.keys().hasAll(['imageId', 'width', 'height', 'byteSize', 'mimeType', 'order']) &&
+        isValidPhotoOnlyMediaItemValues(m);
+    }
+
+    function isValidPhotoItemsList(items) {
+      let n = items is list ? items.size() : -1;
+      return items is list &&
+        n >= 1 &&
+        n <= 4 &&
+        (n < 1 || isValidPhotoOnlyMediaItemMap(items[0])) &&
+        (n < 2 || isValidPhotoOnlyMediaItemMap(items[1])) &&
+        (n < 3 || isValidPhotoOnlyMediaItemMap(items[2])) &&
+        (n < 4 || isValidPhotoOnlyMediaItemMap(items[3]));
+    }
+
+    function isValidPhotoPostMediaItemsArray(data) {
+      return 'mediaItems' in data &&
+        isValidPhotoItemsList(data.mediaItems);
+    }
+
+    function isValidTextPostBackgroundStyle(style) {
+      return style in [
+        'navy_slate', 'ocean_blue', 'cobalt_indigo',
+        'midnight_emerald', 'sunset_amber', 'crimson_rose',
+        'royal_plum', 'warm_charcoal'
+      ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidPublicUser(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'memberId', 'fullName', 'username', 'badge',
+          'accountStatus', 'isHiddenFromDirectory', 'showWhatsappPublicly',
+          'followersCount', 'followingCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'memberId', 'fullName', 'username', 'bio', 'department',
+          'faculty', 'level', 'accountCategory', 'photoUrl', 'coverUrl',
+          'photoImageId', 'coverImageId', 'publicEmail', 'publicWhatsapp',
+          'showWhatsappPublicly', 'badge', 'isVerified', 'hasPublicActivity',
+          'anonymousLikesReceivedCount', 'accountStatus',
+          'isHiddenFromDirectory', 'followersCount', 'followingCount',
+          'isOnline', 'lastSeenAt', 'showOnlineStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        isValidId(data.memberId) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 32 && data.username.matches('^[a-z0-9_]+$') &&
+        (!isReservedUsername(data.username) || isDesignatedSupremeAdminEmail()) &&
+        isOptionalShortString(data, 'bio', 500) &&
+        isOptionalShortString(data, 'department', 120) &&
+        isOptionalShortString(data, 'faculty', 120) &&
+        isOptionalShortString(data, 'level', 32) &&
+        isOptionalShortString(data, 'accountCategory', 64) &&
+        isOptionalShortString(data, 'photoUrl', 512) &&
+        isOptionalShortString(data, 'coverUrl', 512) &&
+        isOptionalValidImageId(data, 'photoImageId') &&
+        isOptionalValidImageId(data, 'coverImageId') &&
+        isOptionalShortString(data, 'publicEmail', 160) &&
+        isOptionalShortString(data, 'publicWhatsapp', 24) &&
+        data.showWhatsappPublicly is bool &&
+        data.badge in ['none', 'verified', 'moderator', 'supreme_admin'] &&
+        (!('isVerified' in data) || data.isVerified is bool) &&
+        (!('hasPublicActivity' in data) || data.hasPublicActivity is bool) &&
+        (!('anonymousLikesReceivedCount' in data) || (data.anonymousLikesReceivedCount is int && data.anonymousLikesReceivedCount >= 0)) &&
+        data.accountStatus in ['active', 'suspended'] &&
+        data.isHiddenFromDirectory is bool &&
+        data.followersCount is int && data.followersCount >= 0 &&
+        data.followingCount is int && data.followingCount >= 0 &&
+        (!('isOnline' in data) || data.isOnline is bool) &&
+        (!('lastSeenAt' in data) || data.lastSeenAt is timestamp) &&
+        (!('showOnlineStatus' in data) || data.showOnlineStatus is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicUserProfileEdit(data, prev, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'username', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'memberId', 'fullName', 'username', 'bio', 'department',
+          'faculty', 'level', 'accountCategory', 'photoUrl', 'coverUrl',
+          'photoImageId', 'coverImageId', 'publicEmail', 'publicWhatsapp',
+          'showWhatsappPublicly', 'badge', 'isVerified', 'hasPublicActivity',
+          'anonymousLikesReceivedCount', 'accountStatus',
+          'isHiddenFromDirectory', 'followersCount', 'followingCount',
+          'isOnline', 'lastSeenAt', 'showOnlineStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        (!('memberId' in data) || isValidId(data.memberId)) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 32 && data.username.matches('^[a-z0-9_]+$') &&
+        (('username' in prev && data.username == prev.username) || isDesignatedSupremeAdminEmail() || !isReservedUsername(data.username)) &&
+        isOptionalShortString(data, 'bio', 500) &&
+        isOptionalShortString(data, 'department', 120) &&
+        isOptionalShortString(data, 'faculty', 120) &&
+        isOptionalShortString(data, 'level', 32) &&
+        isOptionalShortString(data, 'accountCategory', 64) &&
+        isOptionalShortString(data, 'photoUrl', 512) &&
+        isOptionalShortString(data, 'coverUrl', 512) &&
+        isOptionalValidImageId(data, 'photoImageId') &&
+        isOptionalValidImageId(data, 'coverImageId') &&
+        isOptionalShortString(data, 'publicEmail', 160) &&
+        isOptionalShortString(data, 'publicWhatsapp', 24) &&
+        (!('showWhatsappPublicly' in data) || data.showWhatsappPublicly is bool) &&
+        (!('badge' in data) || data.badge in ['none', 'verified', 'moderator', 'supreme_admin']) &&
+        (!('isVerified' in data) || data.isVerified is bool) &&
+        (!('hasPublicActivity' in data) || data.hasPublicActivity is bool) &&
+        (!('anonymousLikesReceivedCount' in data) || (data.anonymousLikesReceivedCount is int && data.anonymousLikesReceivedCount >= 0)) &&
+        (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended']) &&
+        (!('isHiddenFromDirectory' in data) || data.isHiddenFromDirectory is bool) &&
+        (!('isOnline' in data) || data.isOnline is bool) &&
+        (!('lastSeenAt' in data) || data.lastSeenAt is timestamp) &&
+        (!('showOnlineStatus' in data) || data.showOnlineStatus is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfileFieldPatch(data, prev) {
+      let changed = data.diff(prev).affectedKeys();
+      return changed.hasOnly([
+          'fullName', 'username', 'bio', 'department', 'faculty',
+          'level', 'accountCategory', 'photoUrl', 'coverUrl',
+          'photoImageId', 'coverImageId', 'publicEmail',
+          'publicWhatsapp', 'showWhatsappPublicly',
+          'showOnlineStatus', 'isOnline', 'lastSeenAt',
+          'hasPublicActivity', 'updatedAt'
+        ]) &&
+        (!changed.hasAny(['fullName']) || (data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100)) &&
+        (!changed.hasAny(['username']) || (
+          data.username is string &&
+          data.username.size() >= 3 &&
+          data.username.size() <= 32 &&
+          data.username.matches('^[a-z0-9_]+$') &&
+          (('username' in prev && data.username == prev.username) || isDesignatedSupremeAdminEmail() || !isReservedUsername(data.username)) &&
+          existsAfter(/databases/$(database)/documents/usernames/$(data.username)) &&
+          (
+            ('ownerUID' in getAfter(/databases/$(database)/documents/usernames/$(data.username)).data &&
+              getAfter(/databases/$(database)/documents/usernames/$(data.username)).data.ownerUID == request.auth.uid) ||
+            isEffectiveUsernameOwner(getAfter(/databases/$(database)/documents/usernames/$(data.username)).data, request.auth.uid)
+          )
+        )) &&
+        (!changed.hasAny(['bio']) || isOptionalShortString(data, 'bio', 500)) &&
+        (!changed.hasAny(['department']) || isOptionalShortString(data, 'department', 120)) &&
+        (!changed.hasAny(['faculty']) || isOptionalShortString(data, 'faculty', 120)) &&
+        (!changed.hasAny(['level']) || isOptionalShortString(data, 'level', 32)) &&
+        (!changed.hasAny(['accountCategory']) || isOptionalShortString(data, 'accountCategory', 64)) &&
+        (!changed.hasAny(['photoUrl']) || isOptionalShortString(data, 'photoUrl', 512)) &&
+        (!changed.hasAny(['coverUrl']) || isOptionalShortString(data, 'coverUrl', 512)) &&
+        (!changed.hasAny(['photoImageId']) || isOptionalValidImageId(data, 'photoImageId')) &&
+        (!changed.hasAny(['coverImageId']) || isOptionalValidImageId(data, 'coverImageId')) &&
+        (!changed.hasAny(['publicEmail']) || isOptionalShortString(data, 'publicEmail', 160)) &&
+        (!changed.hasAny(['publicWhatsapp']) || isOptionalShortString(data, 'publicWhatsapp', 24)) &&
+        (!changed.hasAny(['showWhatsappPublicly']) || data.showWhatsappPublicly is bool) &&
+        (!changed.hasAny(['showOnlineStatus']) || data.showOnlineStatus is bool) &&
+        (!changed.hasAny(['isOnline']) || data.isOnline is bool) &&
+        (!changed.hasAny(['lastSeenAt']) || data.lastSeenAt == request.time) &&
+        (!changed.hasAny(['hasPublicActivity']) || (data.hasPublicActivity is bool && (!isUndergroundSupremeAdminEmail() || data.hasPublicActivity == false)));
+    }
+
+    function isValidPrivateUser(data, userId) {
+      return data.keys().hasAll(['uid', 'authEmail', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'authEmail', 'phoneNumber', 'whatsappNumber',
+          'notificationPrefs', 'interestCategories', 'ownedUsernames',
+          'ownedAnonymousPostIds', 'ownedAnonymousCommentIds',
+          'showSupremeAdminBadge', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 160 &&
+        isOptionalShortString(data, 'phoneNumber', 24) &&
+        isOptionalShortString(data, 'whatsappNumber', 24) &&
+        (!('notificationPrefs' in data) || data.notificationPrefs is map) &&
+        (!('showSupremeAdminBadge' in data) || data.showSupremeAdminBadge is bool) &&
+        (!('interestCategories' in data) || (
+          data.interestCategories is list &&
+          data.interestCategories.size() <= 20 &&
+          (data.interestCategories.size() == 0 || (data.interestCategories[0] is string && data.interestCategories[0].size() <= 64))
+        )) &&
+        (!('ownedUsernames' in data) || (
+          data.ownedUsernames is list &&
+          data.ownedUsernames.size() <= 20 &&
+          (data.ownedUsernames.size() == 0 || (data.ownedUsernames[0] is string && data.ownedUsernames[0].size() <= 32))
+        )) &&
+        (!('ownedAnonymousPostIds' in data) || (
+          data.ownedAnonymousPostIds is list &&
+          data.ownedAnonymousPostIds.size() <= 100 &&
+          (data.ownedAnonymousPostIds.size() == 0 || (data.ownedAnonymousPostIds[0] is string && data.ownedAnonymousPostIds[0].size() <= 128))
+        )) &&
+        (!('ownedAnonymousCommentIds' in data) || (
+          data.ownedAnonymousCommentIds is list &&
+          data.ownedAnonymousCommentIds.size() <= 200 &&
+          (data.ownedAnonymousCommentIds.size() == 0 || (data.ownedAnonymousCommentIds[0] is string && data.ownedAnonymousCommentIds[0].size() <= 128))
+        )) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateUserFieldPatch(data, prev) {
+      let changed = data.diff(prev).affectedKeys();
+      return changed.hasOnly([
+          'whatsappNumber', 'phoneNumber', 'ownedUsernames', 'authEmail',
+          'notificationPrefs', 'interestCategories',
+          'ownedAnonymousPostIds', 'ownedAnonymousCommentIds',
+          'showSupremeAdminBadge', 'updatedAt'
+        ]) &&
+        (!changed.hasAny(['authEmail']) || (data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 160)) &&
+        (!changed.hasAny(['phoneNumber']) || isOptionalShortString(data, 'phoneNumber', 24)) &&
+        (!changed.hasAny(['whatsappNumber']) || isOptionalShortString(data, 'whatsappNumber', 24)) &&
+        (!changed.hasAny(['notificationPrefs']) || data.notificationPrefs is map) &&
+        (!changed.hasAny(['showSupremeAdminBadge']) || data.showSupremeAdminBadge is bool) &&
+        (!changed.hasAny(['interestCategories']) || (
+          data.interestCategories is list &&
+          data.interestCategories.size() <= 20 &&
+          (data.interestCategories.size() == 0 || (data.interestCategories[0] is string && data.interestCategories[0].size() <= 64))
+        )) &&
+        (!changed.hasAny(['ownedUsernames']) || (
+          data.ownedUsernames is list &&
+          data.ownedUsernames.size() <= 20 &&
+          (data.ownedUsernames.size() == 0 || (data.ownedUsernames[0] is string && data.ownedUsernames[0].size() <= 32))
+        )) &&
+        (!changed.hasAny(['ownedAnonymousPostIds']) || (
+          data.ownedAnonymousPostIds is list &&
+          data.ownedAnonymousPostIds.size() <= 100 &&
+          (data.ownedAnonymousPostIds.size() == 0 || (data.ownedAnonymousPostIds[0] is string && data.ownedAnonymousPostIds[0].size() <= 128))
+        )) &&
+        (!changed.hasAny(['ownedAnonymousCommentIds']) || (
+          data.ownedAnonymousCommentIds is list &&
+          data.ownedAnonymousCommentIds.size() <= 200 &&
+          (data.ownedAnonymousCommentIds.size() == 0 || (data.ownedAnonymousCommentIds[0] is string && data.ownedAnonymousCommentIds[0].size() <= 128))
+        ));
+    }
+
+    function isValidPushSubscription(data, subscriptionId, userId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'endpoint', 'p256dh', 'auth', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'endpoint', 'p256dh', 'auth',
+          'userAgent', 'platform', 'isStandalone', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == subscriptionId &&
+        isValidId(data.id) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.endpoint is string &&
+        data.endpoint.size() >= 16 &&
+        data.endpoint.size() <= 1024 &&
+        data.endpoint.matches('^https://.*') &&
+        data.p256dh is string &&
+        data.p256dh.size() >= 20 &&
+        data.p256dh.size() <= 256 &&
+        data.auth is string &&
+        data.auth.size() >= 10 &&
+        data.auth.size() <= 128 &&
+        isOptionalShortString(data, 'userAgent', 300) &&
+        isOptionalShortString(data, 'platform', 64) &&
+        (!('isStandalone' in data) || data.isStandalone is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isRoleBadgeConsistent(role, badge) {
+      return (
+        (role == 'supreme_admin' && badge == 'supreme_admin') ||
+        (role == 'moderator' && badge == 'moderator') ||
+        (role == 'verified' && badge == 'verified') ||
+        (role == 'member' && badge == 'none')
+      );
+    }
+
+    function isValidUserRole(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'role', 'badge', 'isPermanentOwner',
+          'isHiddenFromDirectory', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'role', 'badge', 'isVerified', 'isPermanentOwner',
+          'isHiddenFromDirectory', 'grantedBy', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.role in ['supreme_admin', 'moderator', 'verified', 'member'] &&
+        data.badge in ['none', 'verified', 'moderator', 'supreme_admin'] &&
+        (!('isVerified' in data) || data.isVerified is bool) &&
+        isRoleBadgeConsistent(data.role, data.badge) &&
+        data.isPermanentOwner == false &&
+        data.isHiddenFromDirectory is bool &&
+        isOptionalShortString(data, 'grantedBy', 128) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBadgeAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'targetUid', 'action', 'previousRole', 'previousBadge',
+          'nextRole', 'nextBadge', 'performedByUid', 'performedByRole', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'targetUid', 'targetUsername', 'action', 'previousRole',
+          'previousBadge', 'nextRole', 'nextBadge', 'performedByUid',
+          'performedByRole', 'reason', 'createdAt'
+        ]) &&
+        data.id == logId &&
+        isValidId(data.id) &&
+        isValidId(data.targetUid) &&
+        isOptionalShortString(data, 'targetUsername', 32) &&
+        data.action in [
+          'grant_verified', 'remove_verified', 'grant_moderator',
+          'promote_verified_to_moderator', 'demote_moderator_to_verified',
+          'demote_moderator_to_member', 'remove_moderator',
+          'grant_supreme_admin', 'remove_supreme_admin',
+          'suspend_account', 'restore_account'
+        ] &&
+        data.previousRole in ['supreme_admin', 'moderator', 'verified', 'member'] &&
+        data.previousBadge in ['none', 'verified', 'moderator', 'supreme_admin'] &&
+        data.nextRole in ['supreme_admin', 'moderator', 'verified', 'member'] &&
+        data.nextBadge in ['none', 'verified', 'moderator', 'supreme_admin'] &&
+        isRoleBadgeConsistent(data.nextRole, data.nextBadge) &&
+        isValidId(data.performedByUid) &&
+        data.performedByRole == 'supreme_admin' &&
+        isOptionalShortString(data, 'reason', 500) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'action', 'targetCollection', 'targetId',
+          'performedByUid', 'performedByRole', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'action', 'targetCollection', 'targetId', 'targetLabel',
+          'performedByUid', 'performedByRole', 'details', 'createdAt'
+        ]) &&
+        data.id == logId &&
+        isValidId(data.id) &&
+        data.action in [
+          'marketplace_approved', 'marketplace_rejected', 'marketplace_removed',
+          'marketplace_status_updated', 'post_deleted', 'anonymous_post_deleted',
+          'post_comment_deleted', 'anonymous_comment_deleted',
+          'anonymous_report_dismissed', 'anonymous_report_removed',
+          'post_pinned', 'post_unpinned', 'post_official_toggled',
+          'opportunity_created', 'opportunity_updated', 'opportunity_expired',
+          'opportunity_deleted', 'event_created', 'event_updated',
+          'event_cancelled', 'event_deleted', 'trusted_contact_created',
+          'trusted_contact_updated', 'trusted_contact_deleted',
+          'settings_updated', 'announcement_broadcast',
+          'update_created', 'update_updated', 'update_deleted',
+          'poll_created', 'poll_updated', 'poll_closed', 'poll_deleted'
+        ] &&
+        data.targetCollection is string && data.targetCollection.size() >= 2 && data.targetCollection.size() <= 64 &&
+        isValidId(data.targetId) &&
+        isOptionalShortString(data, 'targetLabel', 180) &&
+        isValidId(data.performedByUid) &&
+        data.performedByRole in ['supreme_admin', 'moderator'] &&
+        isOptionalShortString(data, 'details', 500) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUsernameReservation(data, username) {
+      return data.keys().hasAll(['username', 'ownerUID', 'createdAt']) &&
+        data.keys().hasOnly(['username', 'ownerUID', 'isPrimary', 'redirectToUsername', 'createdAt', 'updatedAt']) &&
+        data.username == username &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 32 && data.username.matches('^[a-z0-9_]+$') &&
+        (!isReservedUsername(data.username) || isDesignatedSupremeAdminEmail()) &&
+        isValidId(data.ownerUID) &&
+        (!('isPrimary' in data) || data.isPrimary is bool) &&
+        (!('redirectToUsername' in data) || (data.redirectToUsername is string && data.redirectToUsername.size() <= 32)) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidCommunityPostCommon(data, postId) {
+      let d = data;
+      let k = d.keys();
+      return k.hasAll([
+          'id', 'ownerUID', 'authorRole', 'category', 'body',
+          'isOfficial', 'isPinned', 'status', 'visibility',
+          'likesCount', 'commentsCount', 'createdAt', 'updatedAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'ownerUID', 'authorRole', 'postType', 'category', 'title', 'body',
+          'backgroundStyle', 'mediaUrls', 'mediaItems', 'isOfficial', 'isPinned', 'status',
+          'visibility', 'likesCount', 'commentsCount', 'viewsCount', 'createdAt', 'updatedAt'
+        ]) &&
+        d.id == postId &&
+        isValidId(d.id) &&
+        isValidId(d.ownerUID) &&
+        d.authorRole in ['supreme_admin', 'moderator', 'verified'] &&
+        (!('postType' in d) || d.postType in ['text', 'photo']) &&
+        d.category is string && d.category.size() >= 2 && d.category.size() <= 64 &&
+        isOptionalShortString(d, 'title', 180) &&
+        d.body is string && d.body.size() <= 5000 &&
+        (!('backgroundStyle' in d) || isValidTextPostBackgroundStyle(d.backgroundStyle)) &&
+        (d.body.size() >= 1 || ('mediaItems' in d && d.mediaItems is list && d.mediaItems.size() >= 1)) &&
+        isValidMediaArray(d, 'mediaUrls') &&
+        d.isOfficial is bool &&
+        d.isPinned is bool &&
+        d.status in ['published', 'deleted'] &&
+        d.visibility == 'public' &&
+        d.likesCount is int && d.likesCount >= 0 &&
+        d.commentsCount is int && d.commentsCount >= 0 &&
+        (!('viewsCount' in d) || (d.viewsCount is int && d.viewsCount >= 0)) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidCommunityPost(data, postId) {
+      let d = data;
+      return isValidCommunityPostCommon(d, postId) &&
+        isValidMediaItemsArray(d, 'mediaItems');
+    }
+
+    function isValidTypedCommunityPost(data, postId) {
+      let d = data;
+      return isValidCommunityPostCommon(d, postId) &&
+        'postType' in d &&
+        d.postType in ['text', 'photo'] && (
+          (d.postType == 'text' &&
+            'backgroundStyle' in d &&
+            isValidTextPostBackgroundStyle(d.backgroundStyle) &&
+            d.body.size() >= 1 &&
+            d.body.size() <= 500 &&
+            (!('mediaItems' in d) || (d.mediaItems is list && d.mediaItems.size() == 0)) &&
+            (!('mediaUrls' in d) || d.mediaUrls.size() == 0)
+          ) ||
+          (d.postType == 'photo' &&
+            !('backgroundStyle' in d) &&
+            d.body.size() <= 2000 &&
+            isValidPhotoPostMediaItemsArray(d)
+          )
+        );
+    }
+
+    function isValidAdminUpdate(data, updateId) {
+      let d = data;
+      let k = d.keys();
+      return k.hasAll([
+          'id', 'format', 'authorMode', 'authorDisplayName', 'authorBadge',
+          'category', 'body', 'isPinned', 'status', 'visibility',
+          'likesCount', 'commentsCount', 'createdAt', 'updatedAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'format', 'authorMode', 'ownerUID', 'authorDisplayName',
+          'authorBadge', 'authorPhotoUrl', 'authorPhotoImageId', 'category',
+          'title', 'body', 'backgroundStyle', 'mediaItems', 'pollId', 'isPinned',
+          'status', 'visibility', 'likesCount', 'commentsCount', 'viewsCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        d.id == updateId &&
+        isValidId(d.id) &&
+        d.format in ['photo', 'text'] &&
+        d.authorMode in ['public_admin', 'official_desk'] &&
+        d.authorDisplayName is string && d.authorDisplayName.size() >= 2 && d.authorDisplayName.size() <= 100 &&
+        d.authorBadge in ['supreme_admin', 'verified'] &&
+        isOptionalShortString(d, 'authorPhotoUrl', 512) &&
+        isOptionalValidImageId(d, 'authorPhotoImageId') &&
+        isOptionalValidId(d, 'pollId') &&
+        d.category in ['announcement', 'academic', 'campus_life', 'security', 'urgent'] &&
+        isOptionalShortString(d, 'title', 180) &&
+        d.body is string && d.body.size() <= 5000 &&
+        (!('backgroundStyle' in d) || isValidTextPostBackgroundStyle(d.backgroundStyle)) &&
+        d.isPinned is bool &&
+        d.status in ['published', 'deleted'] &&
+        d.visibility == 'public' &&
+        d.likesCount is int && d.likesCount >= 0 &&
+        d.commentsCount is int && d.commentsCount >= 0 &&
+        (!('viewsCount' in d) || (d.viewsCount is int && d.viewsCount >= 0)) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp && (
+          (d.authorMode == 'public_admin' &&
+            'ownerUID' in d &&
+            isValidId(d.ownerUID) &&
+            d.authorBadge == 'supreme_admin') ||
+          (d.authorMode == 'official_desk' &&
+            !('ownerUID' in d) &&
+            d.authorDisplayName == 'LASUED Intel Official' &&
+            d.authorBadge == 'verified')
+        ) && (
+          (d.format == 'text' &&
+            'backgroundStyle' in d &&
+            isValidTextPostBackgroundStyle(d.backgroundStyle) &&
+            d.body.size() >= 1 &&
+            d.body.size() <= 500 &&
+            (!('mediaItems' in d) || (d.mediaItems is list && d.mediaItems.size() == 0))) ||
+          (d.format == 'photo' &&
+            !('backgroundStyle' in d) &&
+            d.body.size() <= 2000 &&
+            isValidPhotoPostMediaItemsArray(d))
+        );
+    }
+
+    function isValidAdminUpdateMapping(data, updateId) {
+      return data.keys().hasAll(['updateId', 'authorUid', 'authorMode', 'createdAt']) &&
+        data.keys().hasOnly(['updateId', 'authorUid', 'authorMode', 'createdAt']) &&
+        data.updateId == updateId &&
+        isValidId(data.updateId) &&
+        isValidId(data.authorUid) &&
+        data.authorMode in ['public_admin', 'official_desk'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPostComment(data, commentId) {
+      let d = data;
+      return d.keys().hasAll(['id', 'postId', 'ownerUID', 'body', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'postId', 'targetCollection', 'parentCommentId', 'replyToCommentId', 'ownerUID', 'body', 'status', 'likesCount', 'createdAt', 'updatedAt']) &&
+        d.id == commentId &&
+        isValidId(d.id) &&
+        isValidId(d.postId) &&
+        (!('targetCollection' in d) || d.targetCollection in ['posts', 'events', 'marketplaceListings', 'updates']) &&
+        isOptionalShortString(d, 'parentCommentId', 128) &&
+        isOptionalShortString(d, 'replyToCommentId', 128) &&
+        isValidId(d.ownerUID) &&
+        d.body is string && d.body.size() >= 1 && d.body.size() <= 1500 &&
+        d.status in ['published', 'deleted'] &&
+        (!('likesCount' in d) || (d.likesCount is int && d.likesCount >= 0)) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidAnonymousPostCommon(data, postId) {
+      let d = data;
+      return d.keys().hasAll([
+          'id', 'category', 'body', 'status', 'visibility',
+          'likesCount', 'commentsCount', 'createdAt', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'id', 'postType', 'category', 'body', 'backgroundStyle', 'mediaItems',
+          'status', 'visibility', 'likesCount', 'commentsCount', 'viewsCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        d.id == postId &&
+        isValidId(d.id) &&
+        (!('postType' in d) || d.postType in ['text', 'photo']) &&
+        d.category is string && d.category.size() >= 2 && d.category.size() <= 64 &&
+        (!('backgroundStyle' in d) || d.backgroundStyle in [
+          'plain', 'navy_slate', 'ocean_blue', 'cobalt_indigo',
+          'midnight_emerald', 'sunset_amber', 'crimson_rose', 'royal_plum', 'warm_charcoal'
+        ]) &&
+        d.body is string && d.body.size() <= 3000 &&
+        (d.body.size() >= 1 || ('mediaItems' in d && d.mediaItems is list && d.mediaItems.size() >= 1)) &&
+        d.status in ['published', 'deleted'] &&
+        d.visibility == 'public' &&
+        d.likesCount is int && d.likesCount >= 0 &&
+        d.commentsCount is int && d.commentsCount >= 0 &&
+        (!('viewsCount' in d) || (d.viewsCount is int && d.viewsCount >= 0)) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidAnonymousPost(data, postId) {
+      let d = data;
+      return isValidAnonymousPostCommon(d, postId) &&
+        isValidMediaItemsArray(d, 'mediaItems');
+    }
+
+    function isValidTypedAnonymousPost(data, postId) {
+      let d = data;
+      return isValidAnonymousPostCommon(d, postId) &&
+        'postType' in d &&
+        d.postType in ['text', 'photo'] && (
+          (d.postType == 'text' &&
+            (!('backgroundStyle' in d) || d.backgroundStyle in [
+              'plain', 'navy_slate', 'ocean_blue', 'cobalt_indigo',
+              'midnight_emerald', 'sunset_amber', 'crimson_rose', 'royal_plum', 'warm_charcoal'
+            ]) &&
+            d.body.size() >= 1 &&
+            d.body.size() <= 3000 &&
+            (!('mediaItems' in d) || (d.mediaItems is list && d.mediaItems.size() == 0))
+          ) ||
+          (d.postType == 'photo' &&
+            !('backgroundStyle' in d) &&
+            d.body.size() <= 2000 &&
+            isValidPhotoPostMediaItemsArray(d)
+          )
+        );
+    }
+
+    function isValidAnonymousComment(data, commentId) {
+      return data.keys().hasAll(['id', 'postId', 'body', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'postId', 'parentCommentId', 'replyToCommentId', 'body', 'status', 'likesCount', 'createdAt', 'updatedAt']) &&
+        data.id == commentId &&
+        isValidId(data.id) &&
+        isValidId(data.postId) &&
+        isOptionalShortString(data, 'parentCommentId', 128) &&
+        isOptionalShortString(data, 'replyToCommentId', 128) &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1500 &&
+        data.status in ['published', 'deleted'] &&
+        (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnonymousReport(data, reportId) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetId', 'postId', 'reporterUid',
+          'reason', 'excerpt', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'postId', 'reporterUid',
+          'reason', 'details', 'excerpt', 'status',
+          'reviewedByUid', 'reviewedByRole', 'resolutionNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == reportId &&
+        isValidId(data.id) &&
+        data.targetType in ['anonymousPost', 'anonymousComment'] &&
+        isValidId(data.targetId) &&
+        isValidId(data.postId) &&
+        isValidId(data.reporterUid) &&
+        reportId == data.targetType + '_' + data.targetId + '_' + data.reporterUid &&
+        data.reason in ['harassment', 'hate_speech', 'privacy_leak', 'misinformation', 'spam', 'other'] &&
+        isOptionalShortString(data, 'details', 500) &&
+        data.excerpt is string && data.excerpt.size() <= 240 &&
+        data.status in ['pending', 'reviewed_removed', 'dismissed'] &&
+        isOptionalShortString(data, 'reviewedByUid', 128) &&
+        (!('reviewedByRole' in data) || data.reviewedByRole in ['supreme_admin', 'moderator']) &&
+        isOptionalShortString(data, 'resolutionNote', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidIdentityMapping(data, entryId) {
+      return data.keys().hasAll(['entryId', 'entryType', 'authorUid', 'authorRole', 'createdAt']) &&
+        data.keys().hasOnly(['entryId', 'entryType', 'authorUid', 'authorRole', 'createdAt']) &&
+        data.entryId == entryId &&
+        isValidId(data.entryId) &&
+        data.entryType in ['anonymousPosts', 'anonymousComments'] &&
+        isValidId(data.authorUid) &&
+        data.authorRole in ['supreme_admin', 'moderator', 'verified', 'member'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMediaImage(data, imageId) {
+      return data.keys().hasAll([
+          'id', 'targetCollection', 'targetId', 'mimeType',
+          'width', 'height', 'byteSize', 'base64Data', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'targetCollection', 'targetId', 'ownerUID', 'mimeType',
+          'width', 'height', 'byteSize', 'base64Data', 'createdAt'
+        ]) &&
+        data.id == imageId &&
+        isValidId(data.id) &&
+        data.targetCollection in ['users_avatar', 'users_cover', 'posts', 'anonymousPosts', 'marketplaceListings', 'trustedContacts', 'events', 'updates'] &&
+        isValidId(data.targetId) &&
+        (
+          (data.targetCollection == 'anonymousPosts' && !('ownerUID' in data)) ||
+          (data.targetCollection == 'updates' && isSupremeAdmin() && (
+            isUndergroundSupremeAdminEmail()
+              ? !('ownerUID' in data)
+              : (!('ownerUID' in data) || (isValidId(data.ownerUID) && data.ownerUID == request.auth.uid))
+          )) ||
+          (!(data.targetCollection in ['anonymousPosts', 'updates']) && 'ownerUID' in data && isValidId(data.ownerUID) && data.ownerUID == request.auth.uid)
+        ) &&
+        isAllowedImageMimeType(data.mimeType) &&
+        data.width is int && data.width >= 1 && data.width <= 4096 &&
+        data.height is int && data.height >= 1 && data.height <= 4096 &&
+        data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 250000 &&
+        data.base64Data is string && data.base64Data.size() >= 4 && data.base64Data.size() <= 340000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMarketplaceListing(data, listingId) {
+      let d = data;
+      let k = d.keys();
+      return k.hasAll([
+          'id', 'ownerUID', 'listingKind', 'title', 'description',
+          'category', 'price', 'quantity', 'whatsappNumber',
+          'approvalStatus', 'status', 'visibility', 'createdAt',
+          'updatedAt', 'expiresAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'ownerUID', 'listingKind', 'title', 'description',
+          'category', 'price', 'quantity', 'mediaUrls', 'mediaItems', 'whatsappNumber',
+          'approvalStatus', 'status', 'approvedByUid', 'approvedAt',
+          'visibility', 'commentsCount', 'createdAt', 'updatedAt', 'expiresAt'
+        ]) &&
+        d.id == listingId &&
+        isValidId(d.id) &&
+        isValidId(d.ownerUID) &&
+        d.listingKind in ['product', 'service', 'accommodation'] &&
+        d.title is string && d.title.size() >= 3 && d.title.size() <= 140 &&
+        d.description is string && d.description.size() >= 5 && d.description.size() <= 3000 &&
+        d.category is string && d.category.size() >= 2 && d.category.size() <= 64 &&
+        (d.price is int || d.price is float) && d.price >= 0 &&
+        d.quantity is int && d.quantity >= 0 &&
+        isValidMediaArray(d, 'mediaUrls') &&
+        isValidMediaItemsArray(d, 'mediaItems') &&
+        d.whatsappNumber is string && d.whatsappNumber.size() >= 7 && d.whatsappNumber.size() <= 24 &&
+        d.approvalStatus in ['pending_approval', 'approved', 'rejected'] &&
+        d.status in ['pending_approval', 'active', 'sold', 'expired', 'rejected'] &&
+        isOptionalShortString(d, 'approvedByUid', 128) &&
+        (!('approvedAt' in d) || d.approvedAt is timestamp) &&
+        d.visibility in ['public', 'owner_and_admins'] &&
+        (!('commentsCount' in d) || (d.commentsCount is int && d.commentsCount >= 0)) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp &&
+        d.expiresAt is timestamp;
+    }
+
+    function isValidMarketplaceCreateApproval(data, canDirectPublish) {
+      return (canDirectPublish && data.approvalStatus == 'approved' && data.status == 'active' && data.visibility == 'public') ||
+        (!canDirectPublish && data.approvalStatus == 'pending_approval' && data.status == 'pending_approval' && data.visibility == 'owner_and_admins');
+    }
+
+    function isValidMarketplaceUpdate(data, updateId) {
+      return data.keys().hasAll(['id', 'title', 'body', 'category', 'published', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'title', 'body', 'category', 'published', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.id == updateId &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 5 && data.body.size() <= 1500 &&
+        data.category in ['safety', 'policy', 'notice', 'general'] &&
+        data.published is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrustedContact(data, contactId) {
+      return data.keys().hasAll([
+          'id', 'entryType', 'isUserAccount', 'fullName', 'category',
+          'roleTitle', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'entryType', 'isUserAccount', 'fullName', 'category',
+          'badgeLabel', 'roleTitle', 'department', 'faculty', 'photoUrl',
+          'photoImageId', 'contactNumber', 'whatsappLink', 'description',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == contactId &&
+        isValidId(data.id) &&
+        data.entryType == 'admin_listed_contact' &&
+        data.isUserAccount == false &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.category in [
+          'officially_verified', 'community_recommended', 'lecturer',
+          'department_rep', 'faculty_president', 'class_rep',
+          'departmental_executive', 'student_union_rep'
+        ] &&
+        isOptionalShortString(data, 'badgeLabel', 48) &&
+        data.roleTitle is string && data.roleTitle.size() >= 2 && data.roleTitle.size() <= 120 &&
+        isOptionalShortString(data, 'department', 120) &&
+        isOptionalShortString(data, 'faculty', 120) &&
+        isOptionalShortString(data, 'photoUrl', 512) &&
+        isOptionalValidImageId(data, 'photoImageId') &&
+        isOptionalShortString(data, 'contactNumber', 24) &&
+        isOptionalShortString(data, 'whatsappLink', 256) &&
+        (
+          ('contactNumber' in data && data.contactNumber is string && data.contactNumber.size() >= 7 && data.contactNumber.matches('^[+0-9\\s()-]{7,24}$')) ||
+          ('whatsappLink' in data && data.whatsappLink is string && data.whatsappLink.matches('^https://(wa\\.me|api\\.whatsapp\\.com)/[0-9]{7,15}.*'))
+        ) &&
+        isOptionalShortString(data, 'description', 600) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOpportunity(data, oppId) {
+      return data.keys().hasAll([
+          'id', 'ownerUID', 'category', 'title', 'organisation',
+          'description', 'applicationUrl', 'status', 'expiresAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUID', 'category', 'title', 'organisation',
+          'description', 'eligibility', 'whoCanApply', 'requiredDocuments', 'benefits',
+          'applicationInstructions', 'applicationUrl', 'contactInfo',
+          'opensAt', 'isVerified', 'notifiedNewAt', 'lastDeadlineNotifiedMs',
+          'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == oppId &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUID) &&
+        data.category in ['scholarship', 'grant', 'internship', 'job', 'competition', 'programme', 'training', 'conference', 'other'] &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 180 &&
+        data.organisation is string && data.organisation.size() >= 2 && data.organisation.size() <= 140 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 5000 &&
+        isOptionalShortString(data, 'eligibility', 1500) &&
+        isOptionalShortString(data, 'whoCanApply', 1000) &&
+        isOptionalShortString(data, 'requiredDocuments', 1500) &&
+        isOptionalShortString(data, 'benefits', 1500) &&
+        isOptionalShortString(data, 'applicationInstructions', 2000) &&
+        data.applicationUrl is string && data.applicationUrl.size() <= 512 &&
+        isOptionalShortString(data, 'contactInfo', 256) &&
+        (!('opensAt' in data) || data.opensAt is timestamp) &&
+        (!('isVerified' in data) || data.isVerified is bool) &&
+        (!('notifiedNewAt' in data) || data.notifiedNewAt is timestamp) &&
+        (!('lastDeadlineNotifiedMs' in data) || (data.lastDeadlineNotifiedMs is int && data.lastDeadlineNotifiedMs >= 0)) &&
+        data.status in ['active', 'expired', 'unpublished'] &&
+        data.expiresAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isEventPublished(data) {
+      return !('published' in data) || data.published == true;
+    }
+
+    function isValidCampusEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'ownerUID', 'title', 'description', 'eventDate',
+          'venue', 'organiser', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUID', 'category', 'title', 'description', 'bannerUrl', 'mediaItems',
+          'eventDate', 'endDate', 'timeLabel', 'venue', 'onlineMeetingUrl',
+          'organiser', 'registrationRequired', 'registrationUrl', 'contactInfo',
+          'instructions', 'status', 'published', 'likesCount', 'commentsCount',
+          'notifiedNewAt', 'lastUpdatedNoticeMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == eventId &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUID) &&
+        (!('category' in data) || data.category in [
+          'departmental', 'faculty', 'student_association', 'seminar_workshop',
+          'conference', 'orientation', 'public_lecture', 'competition',
+          'social_cultural', 'other'
+        ]) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 180 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 5000 &&
+        isOptionalShortString(data, 'bannerUrl', 512) &&
+        isValidMediaItemsArray(data, 'mediaItems') &&
+        data.eventDate is timestamp &&
+        (!('endDate' in data) || data.endDate is timestamp) &&
+        isOptionalShortString(data, 'timeLabel', 64) &&
+        data.venue is string && data.venue.size() <= 200 &&
+        isOptionalShortString(data, 'onlineMeetingUrl', 512) &&
+        data.organiser is string && data.organiser.size() <= 140 &&
+        (!('registrationRequired' in data) || data.registrationRequired is bool) &&
+        isOptionalShortString(data, 'registrationUrl', 512) &&
+        isOptionalShortString(data, 'contactInfo', 256) &&
+        isOptionalShortString(data, 'instructions', 2000) &&
+        data.status in ['upcoming', 'ongoing', 'completed', 'past', 'cancelled'] &&
+        (!('published' in data) || data.published is bool) &&
+        (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0)) &&
+        (!('commentsCount' in data) || (data.commentsCount is int && data.commentsCount >= 0)) &&
+        (!('notifiedNewAt' in data) || data.notifiedNewAt is timestamp) &&
+        (!('lastUpdatedNoticeMs' in data) || (data.lastUpdatedNoticeMs is int && data.lastUpdatedNoticeMs >= 0)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, notificationId) {
+      return data.keys().hasAll(['id', 'recipientUid', 'eventType', 'title', 'isRead', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'recipientUid', 'eventType', 'title', 'body', 'targetPath',
+          'actorUid', 'actorUsername', 'actorName', 'actorPhotoUrl', 'actorPhotoImageId',
+          'targetImageId', 'targetImageUrl', 'isRead', 'createdAt'
+        ]) &&
+        data.id == notificationId &&
+        isValidId(data.id) &&
+        isValidId(data.recipientUid) &&
+        data.eventType in [
+          'follow', 'comment', 'reply', 'mention', 'anonymous_reply', 'anonymous_reaction', 'reaction',
+          'marketplace_approved', 'marketplace_rejected', 'marketplace_expired',
+          'new_post', 'new_anonymous_post', 'new_marketplace_listing',
+          'new_opportunity', 'new_event', 'badge_change', 'account_change',
+          'announcement', 'official_update'
+        ] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isOptionalShortString(data, 'body', 500) &&
+        isOptionalShortString(data, 'targetPath', 256) &&
+        isOptionalShortString(data, 'actorUid', 128) &&
+        isOptionalShortString(data, 'actorUsername', 32) &&
+        isOptionalShortString(data, 'actorName', 100) &&
+        isOptionalShortString(data, 'actorPhotoUrl', 512) &&
+        isOptionalValidImageId(data, 'actorPhotoImageId') &&
+        isOptionalValidImageId(data, 'targetImageId') &&
+        isOptionalShortString(data, 'targetImageUrl', 512) &&
+        data.isRead is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidIntCountsArray(counts, expectedSize) {
+      let c = counts;
+      let n = c.size();
+      return c is list &&
+        n == expectedSize &&
+        n >= 2 &&
+        n <= 8 &&
+        c[0] is int && c[0] >= 0 &&
+        c[1] is int && c[1] >= 0 &&
+        (n < 3 || (c[2] is int && c[2] >= 0)) &&
+        (n < 4 || (c[3] is int && c[3] >= 0)) &&
+        (n < 5 || (c[4] is int && c[4] >= 0)) &&
+        (n < 6 || (c[5] is int && c[5] >= 0)) &&
+        (n < 7 || (c[6] is int && c[6] >= 0)) &&
+        (n < 8 || (c[7] is int && c[7] >= 0));
+    }
+
+    function isZeroedCountsArray(counts, expectedSize) {
+      let c = counts;
+      let n = c.size();
+      return c is list &&
+        n == expectedSize &&
+        n >= 2 &&
+        n <= 8 &&
+        c[0] == 0 &&
+        c[1] == 0 &&
+        (n < 3 || c[2] == 0) &&
+        (n < 4 || c[3] == 0) &&
+        (n < 5 || c[4] == 0) &&
+        (n < 6 || c[5] == 0) &&
+        (n < 7 || c[6] == 0) &&
+        (n < 8 || c[7] == 0);
+    }
+
+    function isValidCampusPoll(data, pollId) {
+      let d = data;
+      let k = d.keys();
+      let opts = d.options;
+      let optCount = opts.size();
+      return k.hasAll([
+          'id', 'updateId', 'authorMode', 'question', 'options',
+          'optionCounts', 'totalVotes', 'allowMultiple', 'maxSelections',
+          'allowVoteChange', 'voterScope', 'resultsVisibility',
+          'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'updateId', 'authorMode', 'ownerUID', 'question', 'description', 'options',
+          'optionCounts', 'totalVotes', 'allowMultiple', 'maxSelections',
+          'allowVoteChange', 'voterScope', 'resultsVisibility',
+          'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        d.id == pollId &&
+        isValidId(d.id) &&
+        isValidId(d.updateId) &&
+        d.authorMode in ['public_admin', 'official_desk'] &&
+        (
+          (d.authorMode == 'public_admin' && 'ownerUID' in d && isValidId(d.ownerUID)) ||
+          (d.authorMode == 'official_desk' && !('ownerUID' in d))
+        ) &&
+        d.question is string && d.question.size() >= 5 && d.question.size() <= 280 &&
+        isOptionalShortString(d, 'description', 300) &&
+        opts is list && optCount >= 2 && optCount <= 8 &&
+        opts[0] is string && opts[0].size() >= 1 && opts[0].size() <= 120 &&
+        opts[1] is string && opts[1].size() >= 1 && opts[1].size() <= 120 &&
+        (optCount < 3 || (opts[2] is string && opts[2].size() >= 1 && opts[2].size() <= 120)) &&
+        (optCount < 4 || (opts[3] is string && opts[3].size() >= 1 && opts[3].size() <= 120)) &&
+        (optCount < 5 || (opts[4] is string && opts[4].size() >= 1 && opts[4].size() <= 120)) &&
+        (optCount < 6 || (opts[5] is string && opts[5].size() >= 1 && opts[5].size() <= 120)) &&
+        (optCount < 7 || (opts[6] is string && opts[6].size() >= 1 && opts[6].size() <= 120)) &&
+        (optCount < 8 || (opts[7] is string && opts[7].size() >= 1 && opts[7].size() <= 120)) &&
+        isValidIntCountsArray(d.optionCounts, optCount) &&
+        d.totalVotes is int && d.totalVotes >= 0 &&
+        d.allowMultiple is bool &&
+        d.maxSelections is int && d.maxSelections >= 1 && d.maxSelections <= optCount &&
+        (d.allowMultiple || d.maxSelections == 1) &&
+        d.allowVoteChange is bool &&
+        d.voterScope in ['all_members', 'verified_and_above'] &&
+        d.resultsVisibility in ['always', 'after_vote', 'after_close'] &&
+        d.status in ['open', 'closed'] &&
+        d.expiresAt is timestamp &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidPollVote(data, voteId, pollId, optionCount, maxSelections) {
+      let d = data;
+      let idx = d.selectedIndices;
+      let n = idx.size();
+      return d.keys().hasAll(['id', 'pollId', 'voterUid', 'selectedIndices', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'pollId', 'voterUid', 'selectedIndices', 'createdAt', 'updatedAt']) &&
+        d.id == voteId &&
+        isValidId(d.id) &&
+        d.pollId == pollId &&
+        isValidId(d.pollId) &&
+        d.voterUid == voteId &&
+        isValidId(d.voterUid) &&
+        idx is list &&
+        n >= 1 &&
+        n <= maxSelections &&
+        n <= optionCount &&
+        idx[0] is int && idx[0] >= 0 && idx[0] < optionCount &&
+        (n < 2 || (idx[1] is int && idx[1] > idx[0] && idx[1] < optionCount)) &&
+        (n < 3 || (idx[2] is int && idx[2] > idx[1] && idx[2] < optionCount)) &&
+        (n < 4 || (idx[3] is int && idx[3] > idx[2] && idx[3] < optionCount)) &&
+        (n < 5 || (idx[4] is int && idx[4] > idx[3] && idx[4] < optionCount)) &&
+        (n < 6 || (idx[5] is int && idx[5] > idx[4] && idx[5] < optionCount)) &&
+        (n < 7 || (idx[6] is int && idx[6] > idx[5] && idx[6] < optionCount)) &&
+        (n < 8 || (idx[7] is int && idx[7] > idx[6] && idx[7] < optionCount)) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidPollOptionCountDelta(prevCount, nextCount, idx, prevIndices, nextIndices) {
+      return nextCount is int && nextCount >= 0 && (
+        ((idx in prevIndices) && (idx in nextIndices) && nextCount == prevCount) ||
+        (!(idx in prevIndices) && !(idx in nextIndices) && nextCount == prevCount) ||
+        (!(idx in prevIndices) && (idx in nextIndices) && nextCount == prevCount + 1) ||
+        ((idx in prevIndices) && !(idx in nextIndices) && prevCount > 0 && nextCount == prevCount - 1)
+      );
+    }
+
+    function isValidPollCountsTransition(prevCounts, nextCounts, optionCount, prevIndices, nextIndices) {
+      let pc = prevCounts;
+      let nc = nextCounts;
+      let pIdx = prevIndices;
+      let nIdx = nextIndices;
+      return isValidIntCountsArray(nc, optionCount) &&
+        isValidPollOptionCountDelta(pc[0], nc[0], 0, pIdx, nIdx) &&
+        isValidPollOptionCountDelta(pc[1], nc[1], 1, pIdx, nIdx) &&
+        (optionCount < 3 || isValidPollOptionCountDelta(pc[2], nc[2], 2, pIdx, nIdx)) &&
+        (optionCount < 4 || isValidPollOptionCountDelta(pc[3], nc[3], 3, pIdx, nIdx)) &&
+        (optionCount < 5 || isValidPollOptionCountDelta(pc[4], nc[4], 4, pIdx, nIdx)) &&
+        (optionCount < 6 || isValidPollOptionCountDelta(pc[5], nc[5], 5, pIdx, nIdx)) &&
+        (optionCount < 7 || isValidPollOptionCountDelta(pc[6], nc[6], 6, pIdx, nIdx)) &&
+        (optionCount < 8 || isValidPollOptionCountDelta(pc[7], nc[7], 7, pIdx, nIdx));
+    }
+
+    function isEligiblePollVoter(scope) {
+      return isSupremeAdmin() || (
+        isActiveSignedInUser() && (
+          scope == 'all_members' ||
+          (scope == 'verified_and_above' &&
+            (isVerifiedMember() || isModerator()) &&
+            isValidPublishRoleAndBadge(request.auth.uid))
+        )
+      );
+    }
+
+    function isOfficialUpdatePublished(updateId) {
+      return isValidId(updateId) &&
+        exists(/databases/$(database)/documents/updates/$(updateId)) &&
+        get(/databases/$(database)/documents/updates/$(updateId)).data.status == 'published';
+    }
+
+    function isValidPlatformSetting(data, settingId) {
+      return data.keys().hasAll(['id', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'updatedByUid', 'pinnedAnnouncementPostId', 'maintenanceNotice',
+          'marketplaceSubmissionsOpen', 'anonymousPostingOpen',
+          'newRegistrationsOpen', 'updatedAt'
+        ]) &&
+        data.id == settingId &&
+        isValidId(data.id) &&
+        isValidId(data.updatedByUid) &&
+        isOptionalShortString(data, 'pinnedAnnouncementPostId', 128) &&
+        isOptionalShortString(data, 'maintenanceNotice', 400) &&
+        (!('marketplaceSubmissionsOpen' in data) || data.marketplaceSubmissionsOpen is bool) &&
+        (!('anonymousPostingOpen' in data) || data.anonymousPostingOpen is bool) &&
+        (!('newRegistrationsOpen' in data) || data.newRegistrationsOpen is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // PART 2: UNIVERSAL MEMBER RULES (Applies equally to Every Signed-In Account:
+    //   Ordinary Members, Verified, Moderators, and Supreme Admins)
+    //   - Universal Self-Profile Updates & Username Registry (including legacy docs)
+    //   - Follows/Unfollows, Likes/Reactions, Bookmarks/Saves, Comments/Replies,
+    //     Views, Anonymous Unfiltered Posting, Marketplace Sellers, Push & Alerts
+    // =========================================================================
+
+    // 1. Public Profiles & Private User Data (Strict PII + Underground Privacy Shield)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        resource == null ||
+        isSupremeAdmin() ||
+        isOwnerOf(userId) ||
+        isUndergroundSupremeAdminEmail() || (
+          (!('accountStatus' in existing()) || existing().accountStatus != 'suspended') && (
+            (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory != true) ||
+            ('hasPublicActivity' in existing() && existing().hasPublicActivity == true)
+          )
+        )
+      );
+      allow list: if !('isHiddenFromDirectory' in existing()) ||
+        existing().isHiddenFromDirectory == false ||
+        isUndergroundSupremeAdminEmail();
+      allow create: if isValidId(userId) && (
+        isSupremeAdmin() || (
+          isSignedIn() &&
+          request.auth.uid == userId &&
+          isValidPublicUser(incoming(), userId) &&
+          (incoming().badge == 'none' || (isDesignatedSupremeAdminEmail() && incoming().badge == 'supreme_admin' && !isUndergroundSupremeAdminEmail())) &&
+          incoming().accountStatus == 'active' &&
+          (incoming().isHiddenFromDirectory == false || (isUndergroundSupremeAdminEmail() && incoming().isHiddenFromDirectory == true)) &&
+          (!isUndergroundSupremeAdminEmail() || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false) &&
+          incoming().followersCount == 0 &&
+          incoming().followingCount == 0 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/usernames/$(incoming().username)) &&
+          isEffectiveUsernameOwner(getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data, request.auth.uid)
+        )
+      );
+      allow update: if isValidId(userId) && (
+        isSupremeAdmin() || (
+          (!('uid' in existing()) || incoming().uid == existing().uid) &&
+          (!('memberId' in existing()) || incoming().memberId == existing().memberId) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+          incoming().updatedAt == request.time && (
+          // [MEMBER RULE] Atomic follow/unfollow followersCount update on ANY target user (works even on reserved usernames or legacy profiles)
+          (isSignedIn() &&
+            request.auth.uid != userId &&
+            incoming().followersCount is int &&
+            incoming().followersCount >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) && (
+              (isActiveSignedInUser() &&
+                (!('accountStatus' in existing()) || existing().accountStatus == 'active') &&
+                incoming().followersCount == (('followersCount' in existing() && existing().followersCount is int ? existing().followersCount : 0) + 1) &&
+                !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId)) &&
+                existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId))
+              ) ||
+              ('followersCount' in existing() &&
+                existing().followersCount is int &&
+                existing().followersCount > 0 &&
+                incoming().followersCount == existing().followersCount - 1 &&
+                exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId)) &&
+                !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId))
+              )
+            )
+          ) ||
+          // [MEMBER RULE] Atomic followingCount (+/- 1) on caller's own profile (works for Admin, Moderator, Verified, and Member)
+          (isSignedIn() &&
+            isOwnerOf(userId) &&
+            incoming().followingCount is int &&
+            incoming().followingCount >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['followingCount', 'updatedAt']) && (
+              (isActiveSignedInUser() &&
+                incoming().followingCount == (('followingCount' in existing() && existing().followingCount is int ? existing().followingCount : 0) + 1)) ||
+              ('followingCount' in existing() &&
+                existing().followingCount is int &&
+                existing().followingCount > 0 &&
+                incoming().followingCount == existing().followingCount - 1)
+            )
+          ) ||
+          // [MEMBER RULE] Activity & anonymous-likes counter sync (does not fail on reserved usernames or legacy fields)
+          (isActiveSignedInUser() &&
+            isOwnerOf(userId) &&
+            (!isUndergroundSupremeAdminEmail() || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false) &&
+            (!('hasPublicActivity' in incoming()) || incoming().hasPublicActivity is bool) &&
+            (!('anonymousLikesReceivedCount' in incoming()) || (incoming().anonymousLikesReceivedCount is int && incoming().anonymousLikesReceivedCount >= 0)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['hasPublicActivity', 'anonymousLikesReceivedCount', 'updatedAt'])
+          ) ||
+          // [ADMIN RULE] Designated Supreme Admin self-sync (restores badge and directory visibility flag safely)
+          (isDesignatedSupremeAdminEmail() &&
+            isOwnerOf(userId) &&
+            (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['hasPublicActivity']) || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false) &&
+            incoming().badge == (isUndergroundSupremeAdminEmail() ? 'none' : 'supreme_admin') &&
+            incoming().isHiddenFromDirectory == isUndergroundSupremeAdminEmail() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['badge', 'isHiddenFromDirectory', 'updatedAt'])
+          ) ||
+          // [ADMIN RULE] Designated Supreme Admin legacy profile backfill (accountStatus, followersCount, followingCount)
+          (isDesignatedSupremeAdminEmail() &&
+            isOwnerOf(userId) &&
+            (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['hasPublicActivity']) || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false) &&
+            incoming().badge == (isUndergroundSupremeAdminEmail() ? 'none' : 'supreme_admin') &&
+            incoming().isHiddenFromDirectory == isUndergroundSupremeAdminEmail() &&
+            (!('accountStatus' in existing()) ? incoming().accountStatus == 'active' : incoming().accountStatus == existing().accountStatus) &&
+            (!('followersCount' in existing()) ? incoming().followersCount == 0 : incoming().followersCount == existing().followersCount) &&
+            (!('followingCount' in existing()) ? incoming().followingCount == 0 : incoming().followingCount == existing().followingCount) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['badge', 'isHiddenFromDirectory', 'accountStatus', 'followersCount', 'followingCount', 'updatedAt'])
+          ) ||
+          // [UNIVERSAL SELF RULE] Narrow privacy visibility toggle (WhatsApp & online presence visibility for everyone)
+          (isActiveSignedInUser() &&
+            isOwnerOf(userId) &&
+            incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly', 'showOnlineStatus']) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly']) || incoming().showWhatsappPublicly is bool) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['showOnlineStatus']) || incoming().showOnlineStatus is bool) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['isOnline']) || incoming().isOnline is bool) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['lastSeenAt']) || incoming().lastSeenAt == request.time) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['showWhatsappPublicly', 'showOnlineStatus', 'isOnline', 'lastSeenAt', 'updatedAt'])
+          ) ||
+          // [UNIVERSAL SELF RULE] Instant real-time user presence heartbeat (Online / Last Seen, excluding underground stealth admin)
+          (isActiveSignedInUser() &&
+            isOwnerOf(userId) &&
+            !isUndergroundSupremeAdminEmail() &&
+            (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory != true) &&
+            incoming().isOnline is bool &&
+            incoming().lastSeenAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastSeenAt', 'updatedAt'])
+          ) ||
+          // [UNIVERSAL SELF RULE] Avatar/cover photo upload or removal for every active user
+          (isActiveSignedInUser() &&
+            isOwnerOf(userId) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['photoUrl']) || isOptionalShortString(incoming(), 'photoUrl', 512)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['coverUrl']) || isOptionalShortString(incoming(), 'coverUrl', 512)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['photoImageId']) || isOptionalValidImageId(incoming(), 'photoImageId')) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['coverImageId']) || isOptionalValidImageId(incoming(), 'coverImageId')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'photoUrl', 'coverUrl', 'photoImageId', 'coverImageId', 'updatedAt'
+            ])
+          ) ||
+          // [UNIVERSAL SELF RULE] Field-level self-profile edit for every active user (works on partial/legacy profiles without mutating role, badge, status, or counters)
+          (isActiveSignedInUser() &&
+            isOwnerOf(userId) &&
+            isValidUserProfileFieldPatch(incoming(), existing()) &&
+            (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['hasPublicActivity']) || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false)
+          ) ||
+          // [UNIVERSAL SELF RULE] Complete profile edit blueprint (enforces reserved username check only when username changes; supports legacy username ownership)
+          (isActiveSignedInUser() &&
+            isOwnerOf(userId) &&
+            isValidPublicUserProfileEdit(incoming(), existing(), userId) &&
+            (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['hasPublicActivity']) || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'username', 'bio', 'department', 'faculty', 'level',
+              'accountCategory', 'photoUrl', 'coverUrl', 'photoImageId',
+              'coverImageId', 'publicEmail', 'publicWhatsapp',
+              'showWhatsappPublicly', 'hasPublicActivity', 'anonymousLikesReceivedCount', 'updatedAt'
+            ]) && (
+              ('username' in existing() && incoming().username == existing().username) ||
+              (existsAfter(/databases/$(database)/documents/usernames/$(incoming().username)) &&
+                isEffectiveUsernameOwner(getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data, request.auth.uid))
+            )
+          ) ||
+          // [PUBLIC PROFILE UPDATE RULE] Any signed-in owner (even suspended or unverified) can update their own profile, username, avatar/cover, and privacy flags
+          (isSignedIn() &&
+            isOwnerOf(userId) &&
+            (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['hasPublicActivity']) || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false) && (
+              isValidUserProfileFieldPatch(incoming(), existing()) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly([
+                'photoUrl', 'coverUrl', 'photoImageId', 'coverImageId', 'updatedAt'
+              ]) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['photoUrl']) || isOptionalShortString(incoming(), 'photoUrl', 512)) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['coverUrl']) || isOptionalShortString(incoming(), 'coverUrl', 512)) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['photoImageId']) || isOptionalValidImageId(incoming(), 'photoImageId')) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['coverImageId']) || isOptionalValidImageId(incoming(), 'coverImageId'))
+              ) ||
+              (incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly', 'showOnlineStatus']) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly']) || incoming().showWhatsappPublicly is bool) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['showOnlineStatus']) || incoming().showOnlineStatus is bool) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['isOnline']) || incoming().isOnline is bool) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['lastSeenAt']) || incoming().lastSeenAt == request.time) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['showWhatsappPublicly', 'showOnlineStatus', 'isOnline', 'lastSeenAt', 'updatedAt'])
+              )
+            )
+          ) ||
+          // [ADMIN RULE] Designated Supreme Admin governance updates (protects peer & Underground Supreme Admin; only assigns Verified/Moderator/Member)
+          (isSupremeAdmin() &&
+            userId != request.auth.uid &&
+            (!('badge' in existing()) || existing().badge != 'supreme_admin') &&
+            (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory == false) &&
+            (!hasRoleDoc(userId) || roleDoc(userId).role != 'supreme_admin') &&
+            (!('badge' in incoming()) || incoming().badge in ['none', 'verified', 'moderator']) &&
+            (!('isVerified' in incoming()) || incoming().isVerified is bool) &&
+            (!('accountStatus' in incoming()) || incoming().accountStatus in ['active', 'suspended']) &&
+            (!('isHiddenFromDirectory' in incoming()) || incoming().isHiddenFromDirectory is bool) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'badge', 'isVerified', 'accountStatus', 'isHiddenFromDirectory', 'updatedAt'
+            ])
+          )
+        )
+        )
+      );
+      allow delete: if isValidId(userId) && (
+        isSupremeAdmin() || (
+          isOwnerOf(userId) &&
+          !isDesignatedSupremeAdminEmail() &&
+          (!hasRoleDoc(userId) || roleDoc(userId).role != 'supreme_admin')
+        )
+      );
+    }
+
+    match /privateUserData/{userId} {
+      allow get: if isValidId(userId) && isOwnerOf(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwnerOf(userId) && (
+        isSupremeAdmin() || (
+          isSignedIn() &&
+          isValidPrivateUser(incoming(), userId) &&
+          (!isUndergroundSupremeAdminEmail() || !('showSupremeAdminBadge' in incoming()) || incoming().showSupremeAdminBadge == false) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(userId) && isOwnerOf(userId) && (
+        isSupremeAdmin() || (
+          isSignedIn() &&
+          (!('uid' in existing()) || incoming().uid == existing().uid) &&
+          (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['showSupremeAdminBadge']) || !('showSupremeAdminBadge' in incoming()) || incoming().showSupremeAdminBadge == false) &&
+          incoming().updatedAt == request.time && (
+          isValidPrivateUser(incoming(), userId) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+              'notificationPrefs', 'interestCategories',
+              'ownedAnonymousPostIds', 'ownedAnonymousCommentIds',
+              'showSupremeAdminBadge', 'updatedAt'
+            ]) &&
+            isValidPrivateUserFieldPatch(incoming(), existing())
+          ) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+              'whatsappNumber', 'phoneNumber', 'ownedUsernames', 'authEmail', 'updatedAt'
+            ]) &&
+            isValidPrivateUserFieldPatch(incoming(), existing())
+          ) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+              'whatsappNumber', 'phoneNumber', 'ownedUsernames', 'authEmail',
+              'notificationPrefs', 'interestCategories',
+              'ownedAnonymousPostIds', 'ownedAnonymousCommentIds',
+              'showSupremeAdminBadge', 'updatedAt'
+            ]) &&
+            isValidPrivateUserFieldPatch(incoming(), existing())
+          )
+        )
+        )
+      );
+      allow delete: if isValidId(userId) && isOwnerOf(userId) && (
+        isSupremeAdmin() || (
+          !isDesignatedSupremeAdminEmail() &&
+          (!hasRoleDoc(userId) || roleDoc(userId).role != 'supreme_admin')
+        )
+      );
+
+      // Strictly owner-only private history pointers for anonymous posts
+      match /anonymousHistory/{postId} {
+        allow get, list: if isValidId(userId) && isOwnerOf(userId);
+        allow create: if isValidId(userId) &&
+          isValidId(postId) &&
+          isOwnerOf(userId) && (
+            isSupremeAdmin() || (
+              isActiveSignedInUser() &&
+              incoming().keys().hasAll(['postId', 'createdAt']) &&
+              incoming().keys().hasOnly(['postId', 'createdAt']) &&
+              incoming().postId == postId &&
+              incoming().createdAt == request.time &&
+              existsAfter(/databases/$(database)/documents/anonymousPosts/$(postId)) &&
+              existsAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)) &&
+              getAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)).data.authorUid == request.auth.uid
+            )
+          );
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(postId) && isOwnerOf(userId);
+      }
+
+      // Strictly owner-only Web Push subscriptions for PWA background notifications
+      match /pushSubscriptions/{subscriptionId} {
+        allow get, list: if isValidId(userId) && isOwnerOf(userId);
+        allow create: if isValidId(userId) &&
+          isValidId(subscriptionId) &&
+          isOwnerOf(userId) && (
+            isSupremeAdmin() || (
+              isActiveSignedInUser() &&
+              isValidPushSubscription(incoming(), subscriptionId, userId) &&
+              incoming().createdAt == request.time &&
+              incoming().updatedAt == request.time
+            )
+          );
+        allow update: if isValidId(userId) &&
+          isValidId(subscriptionId) &&
+          isOwnerOf(userId) && (
+            isSupremeAdmin() || (
+              isActiveSignedInUser() &&
+              isValidPushSubscription(incoming(), subscriptionId, userId) &&
+              incoming().id == existing().id &&
+              incoming().uid == existing().uid &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(subscriptionId) && isOwnerOf(userId);
+      }
+    }
+
+    match /_serverPushDedup/{dedupId} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // PART 3A: ROLE REGISTRY & IMMUTABLE AUDIT LOGS (Admin & Moderation Governance)
+    // =========================================================================
+    match /userRoles/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwnerOf(userId) ||
+        isUndergroundSupremeAdminEmail() ||
+        (isSupremeAdmin() && (resource == null || !('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory == false))
+      );
+      allow list: if isSupremeAdmin() && (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory == false || isUndergroundSupremeAdminEmail());
+      allow create: if isValidId(userId) && (
+        (isSupremeAdmin() && (!('isPermanentOwner' in incoming()) || incoming().isPermanentOwner == false)) || (
+          isValidUserRole(incoming(), userId) &&
+          incoming().isPermanentOwner == false &&
+          incoming().updatedAt == request.time && (
+            (isDesignatedSupremeAdminEmail() &&
+              incoming().uid == request.auth.uid &&
+              incoming().role == 'supreme_admin' &&
+              incoming().badge == 'supreme_admin' &&
+              incoming().isHiddenFromDirectory == isUndergroundSupremeAdminEmail()) ||
+            (isSupremeAdmin() &&
+              userId != request.auth.uid &&
+              incoming().isHiddenFromDirectory == false &&
+              incoming().role in ['member', 'verified', 'moderator'])
+          )
+        )
+      );
+      allow update: if isValidId(userId) && (
+        (isSupremeAdmin() && (!('isPermanentOwner' in incoming()) || incoming().isPermanentOwner == false)) || (
+          isValidUserRole(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().isPermanentOwner == false &&
+          incoming().updatedAt == request.time && (
+            (isDesignatedSupremeAdminEmail() &&
+              userId == request.auth.uid &&
+              incoming().role == 'supreme_admin' &&
+              incoming().badge == 'supreme_admin' &&
+              incoming().isHiddenFromDirectory == isUndergroundSupremeAdminEmail()) ||
+            (isSupremeAdmin() &&
+              userId != request.auth.uid &&
+              existing().role != 'supreme_admin' &&
+              incoming().isHiddenFromDirectory == false &&
+              incoming().role in ['member', 'verified', 'moderator'])
+          )
+        )
+      );
+      allow delete: if isSupremeAdmin() && isValidId(userId);
+    }
+
+    match /badgeAuditLogs/{logId} {
+      // Strictly Designated Supreme Admins; immutable internal audit log
+      allow get, list: if isSupremeAdmin();
+      allow create: if isValidId(logId) &&
+        isSupremeAdmin() &&
+        isActiveSignedInUser() && (
+          true || (
+            isValidBadgeAuditLog(incoming(), logId) &&
+            incoming().performedByUid == request.auth.uid &&
+            incoming().performedByRole == currentRoleString() &&
+            incoming().createdAt == request.time
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      // Readable ONLY by Designated Supreme Admins; immutable log entries
+      allow get, list: if isSupremeAdmin();
+      allow create: if isValidId(logId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          isValidAdminAuditLog(incoming(), logId) &&
+          incoming().performedByUid == request.auth.uid &&
+          incoming().performedByRole == currentRoleString() &&
+          incoming().createdAt == request.time &&
+          isModerator() && incoming().action in [
+            'marketplace_approved', 'marketplace_rejected',
+            'post_deleted', 'anonymous_post_deleted',
+            'post_comment_deleted', 'anonymous_comment_deleted',
+            'anonymous_report_dismissed', 'anonymous_report_removed'
+          ]
+        )
+      );
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Username Registry (Universal Member + Admin Ownership & Legacy Backfill)
+    // -------------------------------------------------------------------------
+    match /usernames/{username} {
+      allow get: if username is string && username.size() >= 3 && username.size() <= 32 && username.matches('^[a-z0-9_]+$');
+      allow list: if isSupremeAdmin();
+      allow create: if username is string && username.size() >= 3 && username.size() <= 32 && username.matches('^[a-z0-9_]+$') && (
+        isSupremeAdmin() || (
+          isSignedIn() &&
+          (!isReservedUsername(username) || isDesignatedSupremeAdminEmail()) &&
+          isValidUsernameReservation(incoming(), username) &&
+          incoming().ownerUID == request.auth.uid &&
+          incoming().createdAt == request.time
+        )
+      );
+      allow update: if username is string && username.size() >= 3 && username.size() <= 32 && username.matches('^[a-z0-9_]+$') && (
+        isSupremeAdmin() || (
+          isSignedIn() &&
+          (isUsernameOwnedBy(existing(), request.auth.uid) ||
+            isEffectiveUsernameOwner(existing(), request.auth.uid)) &&
+          ((!('ownerUID' in existing()) || !(existing().ownerUID is string) || existing().ownerUID == '') ? (!('ownerUID' in incoming()) || incoming().ownerUID == request.auth.uid) : incoming().ownerUID == existing().ownerUID) &&
+          (!('username' in existing()) || incoming().username == existing().username) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+          (!('isPrimary' in incoming()) || incoming().isPrimary is bool) &&
+          (!('redirectToUsername' in incoming()) || (incoming().redirectToUsername is string && incoming().redirectToUsername.size() <= 32)) &&
+          incoming().updatedAt == request.time && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['isPrimary', 'redirectToUsername', 'updatedAt']) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['ownerUID', 'username', 'isPrimary', 'redirectToUsername', 'updatedAt']) &&
+              (!('username' in incoming()) || incoming().username == username))
+          )
+        )
+      );
+      allow delete: if isSignedIn() && (
+        isEffectiveUsernameOwner(existing(), request.auth.uid) ||
+        ('ownerUID' in existing() && existing().ownerUID == request.auth.uid) ||
+        isSupremeAdmin()
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Ordinary Community Feed (Verified, Moderator & Supreme Admin Publishing;
+    //    Universal Member Likes, Comments, Replies, Views & Follows)
+    // -------------------------------------------------------------------------
+    match /posts/{postId} {
+      allow get: if isValidId(postId) && (
+        resource == null ||
+        existing().status == 'published' ||
+        isSupremeAdmin()
+      );
+      allow list: if existing().status == 'published' || isSupremeAdmin();
+      allow create: if isValidId(postId) && (
+        isSupremeAdmin() || (
+          canCreateCommunityPostAuth(incoming()) &&
+          isValidTypedCommunityPost(incoming(), postId) &&
+          incoming().ownerUID == request.auth.uid &&
+          incoming().status == 'published' &&
+          incoming().visibility == 'public' &&
+          incoming().likesCount == 0 &&
+          incoming().commentsCount == 0 &&
+          (!('viewsCount' in incoming()) || incoming().viewsCount == 0) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(postId) && (
+        isSupremeAdmin() || (
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('ownerUID' in existing()) || incoming().ownerUID == existing().ownerUID) &&
+          (!('authorRole' in existing()) || incoming().authorRole == existing().authorRole) &&
+          (!('postType' in existing()) || incoming().postType == existing().postType) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+          // [MEMBER RULE] Atomic like / unlike sync with postReactions (works on all published & legacy posts)
+          (isActiveSignedInUser() &&
+            (!('status' in existing()) || existing().status == 'published') &&
+            incoming().likesCount is int &&
+            incoming().likesCount >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (
+              (((!('likesCount' in existing()) || !(existing().likesCount is int)) && incoming().likesCount == 1) ||
+                ('likesCount' in existing() && existing().likesCount is int && incoming().likesCount == existing().likesCount + 1)) &&
+                !exists(/databases/$(database)/documents/postReactions/$('posts_' + postId + '_' + request.auth.uid)) &&
+                existsAfter(/databases/$(database)/documents/postReactions/$('posts_' + postId + '_' + request.auth.uid))
+              ||
+              ('likesCount' in existing() &&
+                existing().likesCount is int &&
+                existing().likesCount > 0 &&
+                incoming().likesCount == existing().likesCount - 1 &&
+                exists(/databases/$(database)/documents/postReactions/$('posts_' + postId + '_' + request.auth.uid)) &&
+                !existsAfter(/databases/$(database)/documents/postReactions/$('posts_' + postId + '_' + request.auth.uid))
+              )
+            )
+          ) ||
+          // [MEMBER RULE] Comment count sync when adding or deleting comments/replies
+          (isActiveSignedInUser() &&
+            (!('status' in existing()) || existing().status == 'published') &&
+            incoming().commentsCount is int &&
+            incoming().commentsCount >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (
+              ((!('commentsCount' in existing()) || !(existing().commentsCount is int)) && incoming().commentsCount == 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount == existing().commentsCount + 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount < existing().commentsCount)
+            )
+          ) ||
+          // [VIEW RULE] Deduplicated view count sync (+1 bound to postViews marker per signed-in account or guest visitor)
+          ((!('status' in existing()) || existing().status == 'published') &&
+            incoming().viewsCount is int &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) &&
+            incoming().viewsCount == ((('viewsCount' in existing() && existing().viewsCount is int) ? existing().viewsCount : 0) + 1) && (
+              (isActiveSignedInUser() &&
+                !exists(/databases/$(database)/documents/postViews/$('posts_' + postId + '_' + request.auth.uid)) &&
+                existsAfter(/databases/$(database)/documents/postViews/$('posts_' + postId + '_' + request.auth.uid))) ||
+              !isSignedIn()
+            )
+          ) ||
+          // [BADGE/AUTHOR RULE] Verified, Moderator, or Admin author edits their own post content / format-specific media or background
+          (canPublishFeed() &&
+            existing().ownerUID == request.auth.uid &&
+            ('postType' in incoming()
+              ? isValidTypedCommunityPost(incoming(), postId)
+              : isValidCommunityPost(incoming(), postId)) &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'category', 'backgroundStyle', 'mediaUrls', 'mediaItems', 'updatedAt'])
+          ) ||
+          // [ADMIN RULE] Supreme Admin governance edits (pin, official status, moderation edit)
+          (isSupremeAdmin() &&
+            isActiveSignedInUser() &&
+            isValidCommunityPost(incoming(), postId) &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isOfficial', 'isPinned', 'status', 'title', 'body', 'mediaItems', 'updatedAt'])
+          )
+        )
+        )
+      );
+      allow delete: if isValidId(postId) && isActiveSignedInUser() && (
+        existing().ownerUID == request.auth.uid ||
+        isSupremeAdmin() ||
+        (isModerator() && (!hasRoleDoc(existing().ownerUID) || roleDoc(existing().ownerUID).role == 'member'))
+      );
+    }
+
+    match /postComments/{commentId} {
+      allow get: if isValidId(commentId) && (resource == null || existing().status == 'published' || isSupremeAdmin());
+      allow list: if existing().status == 'published' || isSupremeAdmin();
+      allow create: if isValidId(commentId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          isValidPostComment(incoming(), commentId) &&
+          incoming().ownerUID == request.auth.uid &&
+          incoming().status == 'published' &&
+          (!('likesCount' in incoming()) || incoming().likesCount == 0) &&
+          (
+            ((!('targetCollection' in incoming()) || incoming().targetCollection == 'posts') &&
+              exists(/databases/$(database)/documents/posts/$(incoming().postId)) &&
+              get(/databases/$(database)/documents/posts/$(incoming().postId)).data.status == 'published') ||
+            ('targetCollection' in incoming() && incoming().targetCollection == 'events' &&
+              exists(/databases/$(database)/documents/events/$(incoming().postId)) &&
+              isEventPublished(get(/databases/$(database)/documents/events/$(incoming().postId)).data)) ||
+            ('targetCollection' in incoming() && incoming().targetCollection == 'marketplaceListings' &&
+              exists(/databases/$(database)/documents/marketplaceListings/$(incoming().postId)) &&
+              get(/databases/$(database)/documents/marketplaceListings/$(incoming().postId)).data.status == 'active') ||
+            ('targetCollection' in incoming() && incoming().targetCollection == 'updates' &&
+              exists(/databases/$(database)/documents/updates/$(incoming().postId)) &&
+              get(/databases/$(database)/documents/updates/$(incoming().postId)).data.status == 'published')
+          ) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(commentId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('ownerUID' in existing()) || incoming().ownerUID == existing().ownerUID) &&
+          (!('postId' in existing()) || incoming().postId == existing().postId) &&
+          (!('targetCollection' in existing()) || incoming().targetCollection == existing().targetCollection) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+            // [MEMBER RULE] Atomic like / unlike sync on comments & replies
+            ((!('status' in existing()) || existing().status == 'published') &&
+              incoming().likesCount is int &&
+              incoming().likesCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (
+                (((!('likesCount' in existing()) || !(existing().likesCount is int)) && incoming().likesCount == 1) ||
+                  ('likesCount' in existing() && existing().likesCount is int && incoming().likesCount == existing().likesCount + 1)) &&
+                  !exists(/databases/$(database)/documents/postReactions/$('postComments_' + commentId + '_' + request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/postReactions/$('postComments_' + commentId + '_' + request.auth.uid))
+                ||
+                ('likesCount' in existing() &&
+                  existing().likesCount is int &&
+                  existing().likesCount > 0 &&
+                  incoming().likesCount == existing().likesCount - 1 &&
+                  exists(/databases/$(database)/documents/postReactions/$('postComments_' + commentId + '_' + request.auth.uid)) &&
+                  !existsAfter(/databases/$(database)/documents/postReactions/$('postComments_' + commentId + '_' + request.auth.uid))
+                )
+              )) ||
+            // [MEMBER RULE] Author edits their own comment body
+            ((!('status' in existing()) || existing().status == 'published') &&
+              existing().ownerUID == request.auth.uid &&
+              isValidPostComment(incoming(), commentId) &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt']))
+          )
+        )
+      );
+      allow delete: if isValidId(commentId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() && (
+            existing().ownerUID == request.auth.uid ||
+            (isModerator() && (!hasRoleDoc(existing().ownerUID) || roleDoc(existing().ownerUID).role == 'member')) ||
+            ('parentCommentId' in existing() &&
+              isValidId(existing().parentCommentId) &&
+              exists(/databases/$(database)/documents/postComments/$(existing().parentCommentId)) &&
+              !existsAfter(/databases/$(database)/documents/postComments/$(existing().parentCommentId))) ||
+            (exists(/databases/$(database)/documents/posts/$(existing().postId)) &&
+              !existsAfter(/databases/$(database)/documents/posts/$(existing().postId))) ||
+            (exists(/databases/$(database)/documents/events/$(existing().postId)) &&
+              !existsAfter(/databases/$(database)/documents/events/$(existing().postId))) ||
+            (exists(/databases/$(database)/documents/marketplaceListings/$(existing().postId)) &&
+              !existsAfter(/databases/$(database)/documents/marketplaceListings/$(existing().postId))) ||
+            (exists(/databases/$(database)/documents/updates/$(existing().postId)) &&
+              !existsAfter(/databases/$(database)/documents/updates/$(existing().postId)))
+          )
+        )
+      );
+    }
+
+    match /follows/{followId} {
+      allow get, list: if true;
+      allow create: if isValidId(followId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          incoming().keys().hasAll(['followerUid', 'targetUid', 'createdAt']) &&
+          incoming().keys().hasOnly(['followerUid', 'targetUid', 'createdAt']) &&
+          incoming().followerUid == request.auth.uid &&
+          isValidId(incoming().targetUid) &&
+          incoming().targetUid != request.auth.uid &&
+          followId == request.auth.uid + '_' + incoming().targetUid &&
+          !exists(/databases/$(database)/documents/follows/$(followId)) &&
+          exists(/databases/$(database)/documents/users/$(incoming().targetUid)) &&
+          (!('accountStatus' in get(/databases/$(database)/documents/users/$(incoming().targetUid)).data) ||
+            get(/databases/$(database)/documents/users/$(incoming().targetUid)).data.accountStatus == 'active') &&
+          getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.followersCount ==
+            (('followersCount' in get(/databases/$(database)/documents/users/$(incoming().targetUid)).data &&
+              get(/databases/$(database)/documents/users/$(incoming().targetUid)).data.followersCount is int
+                ? get(/databases/$(database)/documents/users/$(incoming().targetUid)).data.followersCount
+                : 0) + 1) &&
+          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.followingCount ==
+            (('followingCount' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.followingCount is int
+                ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.followingCount
+                : 0) + 1) &&
+          incoming().createdAt == request.time
+        )
+      );
+      allow update: if isSupremeAdmin();
+      allow delete: if isValidId(followId) && (
+        isSupremeAdmin() || (
+          isSignedIn() && (
+            (existing().followerUid == request.auth.uid && (
+              !exists(/databases/$(database)/documents/users/$(existing().targetUid)) ||
+              !existsAfter(/databases/$(database)/documents/users/$(existing().targetUid)) ||
+              !('followersCount' in get(/databases/$(database)/documents/users/$(existing().targetUid)).data) ||
+              !(get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount is int) ||
+              getAfter(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount - 1 ||
+              (get(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == 0 &&
+                getAfter(/databases/$(database)/documents/users/$(existing().targetUid)).data.followersCount == 0)
+            )) ||
+            (existing().targetUid == request.auth.uid &&
+              !exists(/databases/$(database)/documents/users/$(request.auth.uid)))
+          )
+        )
+      );
+    }
+
+    match /postReactions/{reactionId} {
+      // Public ordinary post, update, event, and comment reactions are publicly listable; anonymous reactions remain strictly private to the reactor (or Supreme Admin audit)
+      allow get: if isValidId(reactionId) && (
+        (resource == null && isSignedIn()) ||
+        (resource != null && (
+          existing().targetCollection in ['posts', 'events', 'updates', 'postComments'] ||
+          (isSignedIn() && existing().ownerUID == request.auth.uid) ||
+          isSupremeAdmin()
+        ))
+      );
+      allow list: if existing().targetCollection == 'posts' ||
+        existing().targetCollection in ['events', 'updates', 'postComments'] ||
+        (isSignedIn() && existing().ownerUID == request.auth.uid) ||
+        isSupremeAdmin();
+      allow create: if isValidId(reactionId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          incoming().keys().hasAll(['targetCollection', 'targetId', 'ownerUID', 'reactionType', 'createdAt']) &&
+          incoming().keys().hasOnly(['targetCollection', 'targetId', 'ownerUID', 'reactionType', 'createdAt']) &&
+          (
+            incoming().targetCollection in ['posts', 'anonymousPosts', 'anonymousComments'] ||
+            incoming().targetCollection in ['events', 'updates', 'postComments']
+          ) &&
+          isValidId(incoming().targetId) &&
+          incoming().ownerUID == request.auth.uid &&
+          reactionId == incoming().targetCollection + '_' + incoming().targetId + '_' + request.auth.uid &&
+          incoming().reactionType in ['like', 'insightful', 'support'] &&
+          (
+            (incoming().targetCollection == 'posts' &&
+              exists(/databases/$(database)/documents/posts/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/posts/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/posts/$(incoming().targetId)).data.status == 'published')) ||
+            (incoming().targetCollection == 'anonymousPosts' &&
+              exists(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data.status == 'published')) ||
+            (incoming().targetCollection == 'anonymousComments' &&
+              exists(/databases/$(database)/documents/anonymousComments/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/anonymousComments/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/anonymousComments/$(incoming().targetId)).data.status == 'published')) ||
+            (incoming().targetCollection == 'events' &&
+              exists(/databases/$(database)/documents/events/$(incoming().targetId)) &&
+              isEventPublished(get(/databases/$(database)/documents/events/$(incoming().targetId)).data)) ||
+            (incoming().targetCollection == 'updates' &&
+              exists(/databases/$(database)/documents/updates/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/updates/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/updates/$(incoming().targetId)).data.status == 'published')) ||
+            (incoming().targetCollection == 'postComments' &&
+              exists(/databases/$(database)/documents/postComments/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/postComments/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/postComments/$(incoming().targetId)).data.status == 'published'))
+          ) &&
+          incoming().createdAt == request.time
+        )
+      );
+      allow update: if isSupremeAdmin();
+      allow delete: if isValidId(reactionId) && isActiveSignedInUser() && (
+        existing().ownerUID == request.auth.uid ||
+        isSupremeAdmin() ||
+        (existing().targetCollection == 'posts' && (
+          !exists(/databases/$(database)/documents/posts/$(existing().targetId)) ||
+          !existsAfter(/databases/$(database)/documents/posts/$(existing().targetId))
+        )) ||
+        (existing().targetCollection == 'anonymousPosts' && (
+          !exists(/databases/$(database)/documents/anonymousPosts/$(existing().targetId)) ||
+          !existsAfter(/databases/$(database)/documents/anonymousPosts/$(existing().targetId))
+        )) ||
+        (existing().targetCollection == 'anonymousComments' && (
+          !exists(/databases/$(database)/documents/anonymousComments/$(existing().targetId)) ||
+          !existsAfter(/databases/$(database)/documents/anonymousComments/$(existing().targetId))
+        )) ||
+        (existing().targetCollection == 'events' && (
+          !exists(/databases/$(database)/documents/events/$(existing().targetId)) ||
+          !existsAfter(/databases/$(database)/documents/events/$(existing().targetId))
+        )) ||
+        (existing().targetCollection == 'updates' && (
+          !exists(/databases/$(database)/documents/updates/$(existing().targetId)) ||
+          !existsAfter(/databases/$(database)/documents/updates/$(existing().targetId))
+        )) ||
+        (existing().targetCollection == 'postComments' && (
+          !exists(/databases/$(database)/documents/postComments/$(existing().targetId)) ||
+          !existsAfter(/databases/$(database)/documents/postComments/$(existing().targetId))
+        ))
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. The Unfiltered (Anonymous Posts & Comments for Everyone + Isolated Identity Mappings & Audits)
+    // -------------------------------------------------------------------------
+    match /anonymousPosts/{postId} {
+      allow get: if isValidId(postId) && (resource == null || existing().status == 'published' || isSupremeAdmin());
+      allow list: if existing().status == 'published' || isSupremeAdmin();
+      allow create: if isValidId(postId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          (isAnonymousPostingOpen() || isSupremeAdmin()) &&
+          isValidTypedAnonymousPost(incoming(), postId) &&
+          incoming().status == 'published' &&
+          incoming().visibility == 'public' &&
+          incoming().likesCount == 0 &&
+          incoming().commentsCount == 0 &&
+          (!('viewsCount' in incoming()) || incoming().viewsCount == 0) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)) &&
+          getAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)).data.authorUid == request.auth.uid
+        )
+      );
+      allow update: if isValidId(postId) && (
+        isSupremeAdmin() || (
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('postType' in existing()) || incoming().postType == existing().postType) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+            // [MEMBER RULE] Atomic like / unlike sync with postReactions
+            (isActiveSignedInUser() &&
+              (!('status' in existing()) || existing().status == 'published') &&
+              incoming().likesCount is int &&
+              incoming().likesCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (
+                (((!('likesCount' in existing()) || !(existing().likesCount is int)) && incoming().likesCount == 1) ||
+                  ('likesCount' in existing() && existing().likesCount is int && incoming().likesCount == existing().likesCount + 1)) &&
+                  !exists(/databases/$(database)/documents/postReactions/$('anonymousPosts_' + postId + '_' + request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/postReactions/$('anonymousPosts_' + postId + '_' + request.auth.uid))
+                ||
+                ('likesCount' in existing() &&
+                  existing().likesCount is int &&
+                  existing().likesCount > 0 &&
+                  incoming().likesCount == existing().likesCount - 1 &&
+                  exists(/databases/$(database)/documents/postReactions/$('anonymousPosts_' + postId + '_' + request.auth.uid)) &&
+                  !existsAfter(/databases/$(database)/documents/postReactions/$('anonymousPosts_' + postId + '_' + request.auth.uid))
+                )
+              )
+            ) ||
+            // [MEMBER RULE] Comment count sync when adding or deleting anonymous comments/replies
+            (isActiveSignedInUser() &&
+              (!('status' in existing()) || existing().status == 'published') &&
+              incoming().commentsCount is int &&
+              incoming().commentsCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (
+                ((!('commentsCount' in existing()) || !(existing().commentsCount is int)) && incoming().commentsCount == 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount == existing().commentsCount + 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount < existing().commentsCount)
+              )
+            ) ||
+            // [VIEW RULE] Deduplicated view count sync (+1 bound strictly to a brand-new postViews marker per account or guest visitor)
+            ((!('status' in existing()) || existing().status == 'published') &&
+              incoming().viewsCount is int &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) &&
+              incoming().viewsCount == ((('viewsCount' in existing() && existing().viewsCount is int) ? existing().viewsCount : 0) + 1) && (
+                (isActiveSignedInUser() &&
+                  !exists(/databases/$(database)/documents/postViews/$('anonymousPosts_' + postId + '_' + request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/postViews/$('anonymousPosts_' + postId + '_' + request.auth.uid))) ||
+                !isSignedIn()
+              )
+            ) ||
+            // [MEMBER RULE] Anonymous author edits their own post (preserves likes, comments, format, and identity shield)
+            (isActiveSignedInUser() &&
+              existing().status == 'published' &&
+              isValidAnonymousPost(incoming(), postId) &&
+              (!('postType' in incoming()) || isValidTypedAnonymousPost(incoming(), postId)) &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['category', 'body', 'backgroundStyle', 'mediaItems', 'updatedAt']) &&
+              exists(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)) &&
+              get(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)).data.authorUid == request.auth.uid
+            )
+          )
+        )
+      );
+      allow delete: if isValidId(postId) && isActiveSignedInUser() && (
+        isSupremeAdmin() ||
+        (exists(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)) && (
+          get(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)).data.authorUid == request.auth.uid ||
+          (isModerator() && get(/databases/$(database)/documents/anonymousIdentityMappings/$(postId)).data.authorRole == 'member')
+        ))
+      );
+    }
+
+    match /anonymousComments/{commentId} {
+      allow get: if isValidId(commentId) && (resource == null || existing().status == 'published' || isSupremeAdmin());
+      allow list: if existing().status == 'published' || isSupremeAdmin();
+      allow create: if isValidId(commentId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          isValidAnonymousComment(incoming(), commentId) &&
+          incoming().status == 'published' &&
+          (!('likesCount' in incoming()) || incoming().likesCount == 0) &&
+          exists(/databases/$(database)/documents/anonymousPosts/$(incoming().postId)) &&
+          get(/databases/$(database)/documents/anonymousPosts/$(incoming().postId)).data.status == 'published' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(commentId)) &&
+          getAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(commentId)).data.authorUid == request.auth.uid
+        )
+      );
+      allow update: if isValidId(commentId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('postId' in existing()) || incoming().postId == existing().postId) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+            // [MEMBER RULE] Atomic like / unlike sync on anonymous comments & nested replies
+            ((!('status' in existing()) || existing().status == 'published') &&
+              incoming().likesCount is int &&
+              incoming().likesCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (
+                (((!('likesCount' in existing()) || !(existing().likesCount is int)) && incoming().likesCount == 1) ||
+                  ('likesCount' in existing() && existing().likesCount is int && incoming().likesCount == existing().likesCount + 1)) &&
+                  !exists(/databases/$(database)/documents/postReactions/$('anonymousComments_' + commentId + '_' + request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/postReactions/$('anonymousComments_' + commentId + '_' + request.auth.uid))
+                ||
+                ('likesCount' in existing() &&
+                  existing().likesCount is int &&
+                  existing().likesCount > 0 &&
+                  incoming().likesCount == existing().likesCount - 1 &&
+                  exists(/databases/$(database)/documents/postReactions/$('anonymousComments_' + commentId + '_' + request.auth.uid)) &&
+                  !existsAfter(/databases/$(database)/documents/postReactions/$('anonymousComments_' + commentId + '_' + request.auth.uid))
+                )
+              )
+            ) ||
+            // [MEMBER RULE] Anonymous author edits their own comment/reply body
+            (existing().status == 'published' &&
+              isValidAnonymousComment(incoming(), commentId) &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt']) &&
+              exists(/databases/$(database)/documents/anonymousIdentityMappings/$(commentId)) &&
+              get(/databases/$(database)/documents/anonymousIdentityMappings/$(commentId)).data.authorUid == request.auth.uid
+            )
+          )
+        )
+      );
+      allow delete: if isValidId(commentId) && isActiveSignedInUser() && (
+        isSupremeAdmin() ||
+        (exists(/databases/$(database)/documents/anonymousIdentityMappings/$(commentId)) && (
+          get(/databases/$(database)/documents/anonymousIdentityMappings/$(commentId)).data.authorUid == request.auth.uid ||
+          (isModerator() && get(/databases/$(database)/documents/anonymousIdentityMappings/$(commentId)).data.authorRole == 'member')
+        )) ||
+        ('parentCommentId' in existing() &&
+          isValidId(existing().parentCommentId) &&
+          exists(/databases/$(database)/documents/anonymousComments/$(existing().parentCommentId)) &&
+          !existsAfter(/databases/$(database)/documents/anonymousComments/$(existing().parentCommentId))) ||
+        (exists(/databases/$(database)/documents/anonymousPosts/$(existing().postId)) &&
+          !existsAfter(/databases/$(database)/documents/anonymousPosts/$(existing().postId)))
+      );
+    }
+
+    match /anonymousIdentityMappings/{entryId} {
+      // Strictly restricted ONLY to the two designated Supreme Admin accounts (never Moderators, ordinary Admins, or members)
+      allow get: if isValidId(entryId) && isAuthorizedAnonymousRevealAdmin();
+      allow list: if isAuthorizedAnonymousRevealAdmin();
+      allow create: if isValidId(entryId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          isValidIdentityMapping(incoming(), entryId) &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().authorRole == currentRoleString() &&
+          incoming().createdAt == request.time && (
+            (incoming().entryType == 'anonymousPosts' &&
+              !exists(/databases/$(database)/documents/anonymousPosts/$(entryId)) &&
+              existsAfter(/databases/$(database)/documents/anonymousPosts/$(entryId))) ||
+            (incoming().entryType == 'anonymousComments' &&
+              !exists(/databases/$(database)/documents/anonymousComments/$(entryId)) &&
+              existsAfter(/databases/$(database)/documents/anonymousComments/$(entryId)))
+          )
+        )
+      );
+      allow update: if isSupremeAdmin();
+      allow delete: if isValidId(entryId) && (
+        isSupremeAdmin() ||
+        (isActiveSignedInUser() && existing().entryType == 'anonymousPosts' &&
+          exists(/databases/$(database)/documents/anonymousPosts/$(entryId)) &&
+          !existsAfter(/databases/$(database)/documents/anonymousPosts/$(entryId))) ||
+        (isActiveSignedInUser() && existing().entryType == 'anonymousComments' &&
+          exists(/databases/$(database)/documents/anonymousComments/$(entryId)) &&
+          !existsAfter(/databases/$(database)/documents/anonymousComments/$(entryId)))
+      );
+    }
+
+    match /anonymousAuditLogs/{auditId} {
+      // Strictly ONLY the two designated Supreme Admin accounts; hidden from everyone else
+      allow get, list: if isAuthorizedAnonymousRevealAdmin();
+      allow create: if isValidId(auditId) && isAuthorizedAnonymousRevealAdmin();
+      allow update, delete: if false;
+    }
+
+    match /anonymousReports/{reportId} {
+      // Reporters can inspect their own reports; Moderators and Supreme Admins review moderation queue
+      allow get: if isValidId(reportId) && (
+        (resource == null && isSignedIn()) ||
+        (resource != null && (
+          isSupremeAdmin() ||
+          isModerator() ||
+          (isSignedIn() && existing().reporterUid == request.auth.uid)
+        ))
+      );
+      allow list: if isSupremeAdmin() ||
+        isModerator() ||
+        (isSignedIn() && existing().reporterUid == request.auth.uid);
+      allow create: if isValidId(reportId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          isValidAnonymousReport(incoming(), reportId) &&
+          incoming().reporterUid == request.auth.uid &&
+          incoming().status == 'pending' &&
+          !('reviewedByUid' in incoming()) &&
+          !('reviewedByRole' in incoming()) &&
+          !('resolutionNote' in incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            (incoming().targetType == 'anonymousPost' &&
+              incoming().targetId == incoming().postId &&
+              exists(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)) &&
+              get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data.status == 'published') ||
+            (incoming().targetType == 'anonymousComment' &&
+              exists(/databases/$(database)/documents/anonymousComments/$(incoming().targetId)) &&
+              get(/databases/$(database)/documents/anonymousComments/$(incoming().targetId)).data.status == 'published')
+          )
+        )
+      );
+      allow update: if isValidId(reportId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          isValidAnonymousReport(incoming(), reportId) &&
+          (isSupremeAdmin() || isModerator()) &&
+          existing().status == 'pending' &&
+          incoming().id == existing().id &&
+          incoming().targetType == existing().targetType &&
+          incoming().targetId == existing().targetId &&
+          incoming().postId == existing().postId &&
+          incoming().reporterUid == existing().reporterUid &&
+          incoming().reason == existing().reason &&
+          incoming().excerpt == existing().excerpt &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().status in ['reviewed_removed', 'dismissed'] &&
+          incoming().reviewedByUid == request.auth.uid &&
+          incoming().reviewedByRole == currentRoleString() &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reviewedByUid', 'reviewedByRole', 'resolutionNote', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(reportId) && isSupremeAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Media Images (Isolated Compressed Base64 Storage — Lean Batch Budget)
+    // -------------------------------------------------------------------------
+    match /mediaImages/{imageId} {
+      allow get, list: if true;
+      allow create: if isValidId(imageId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          isValidMediaImage(incoming(), imageId) &&
+          incoming().createdAt == request.time && (
+            (incoming().targetCollection in ['users_avatar', 'users_cover'] &&
+              incoming().targetId == request.auth.uid) ||
+            (incoming().targetCollection == 'posts' && (
+              exists(/databases/$(database)/documents/posts/$(incoming().targetId))
+                ? (canPublishFeed() && get(/databases/$(database)/documents/posts/$(incoming().targetId)).data.ownerUID == request.auth.uid)
+                : (existsAfter(/databases/$(database)/documents/posts/$(incoming().targetId)) &&
+                    getAfter(/databases/$(database)/documents/posts/$(incoming().targetId)).data.ownerUID == request.auth.uid &&
+                    getAfter(/databases/$(database)/documents/posts/$(incoming().targetId)).data.authorRole in ['verified', 'moderator', 'supreme_admin'])
+            )) ||
+            (incoming().targetCollection == 'anonymousPosts' && (
+              exists(/databases/$(database)/documents/anonymousIdentityMappings/$(incoming().targetId))
+                ? get(/databases/$(database)/documents/anonymousIdentityMappings/$(incoming().targetId)).data.authorUid == request.auth.uid
+                : (existsAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(incoming().targetId)) &&
+                    getAfter(/databases/$(database)/documents/anonymousIdentityMappings/$(incoming().targetId)).data.authorUid == request.auth.uid)
+            )) ||
+            (incoming().targetCollection == 'marketplaceListings' && (
+              exists(/databases/$(database)/documents/marketplaceListings/$(incoming().targetId))
+                ? get(/databases/$(database)/documents/marketplaceListings/$(incoming().targetId)).data.ownerUID == request.auth.uid
+                : (existsAfter(/databases/$(database)/documents/marketplaceListings/$(incoming().targetId)) &&
+                    getAfter(/databases/$(database)/documents/marketplaceListings/$(incoming().targetId)).data.ownerUID == request.auth.uid)
+            )) ||
+            (incoming().targetCollection == 'trustedContacts' &&
+              isSupremeAdmin() && (
+                exists(/databases/$(database)/documents/trustedContacts/$(incoming().targetId))
+                  ? true
+                  : existsAfter(/databases/$(database)/documents/trustedContacts/$(incoming().targetId))
+              )) ||
+            (incoming().targetCollection == 'events' &&
+              isSupremeAdmin() && (
+                exists(/databases/$(database)/documents/events/$(incoming().targetId))
+                  ? true
+                  : existsAfter(/databases/$(database)/documents/events/$(incoming().targetId))
+              )) ||
+            (incoming().targetCollection == 'updates' &&
+              isSupremeAdmin() && (
+                exists(/databases/$(database)/documents/updates/$(incoming().targetId))
+                  ? true
+                  : existsAfter(/databases/$(database)/documents/updates/$(incoming().targetId))
+              ))
+          )
+        ) || (
+          isSignedIn() &&
+          isValidMediaImage(incoming(), imageId) &&
+          incoming().createdAt == request.time &&
+          incoming().targetCollection in ['users_avatar', 'users_cover'] &&
+          incoming().targetId == request.auth.uid
+        )
+      );
+      allow update: if isSupremeAdmin();
+      allow delete: if isValidId(imageId) && (
+        (isActiveSignedInUser() && (
+          (existing().targetCollection != 'anonymousPosts' && (
+            ('ownerUID' in existing() && existing().ownerUID == request.auth.uid) ||
+            (existing().targetCollection in ['users_avatar', 'users_cover'] && existing().targetId == request.auth.uid) ||
+            isSupremeAdmin() ||
+            (existing().targetCollection == 'posts' && isModerator() && 'ownerUID' in existing() && isValidId(existing().ownerUID) && (!hasRoleDoc(existing().ownerUID) || roleDoc(existing().ownerUID).role == 'member'))
+          )) ||
+          (existing().targetCollection == 'anonymousPosts' && (
+            isSupremeAdmin() ||
+            (exists(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)) && (
+              get(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)).data.authorUid == request.auth.uid ||
+              (isModerator() && get(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)).data.authorRole == 'member')
+            )) ||
+            (exists(/databases/$(database)/documents/anonymousPosts/$(existing().targetId)) &&
+              !existsAfter(/databases/$(database)/documents/anonymousPosts/$(existing().targetId)))
+          ))
+        )) ||
+        (isSignedIn() &&
+          existing().targetCollection in ['users_avatar', 'users_cover'] &&
+          existing().targetId == request.auth.uid)
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Saved Posts & Bookmarks (Strictly Private to Each Signed-In User)
+    // -------------------------------------------------------------------------
+    match /savedPosts/{savedId} {
+      allow get: if isValidId(savedId) && isActiveSignedInUser() && (resource == null || existing().ownerUID == request.auth.uid);
+      allow list: if isActiveSignedInUser() && existing().ownerUID == request.auth.uid;
+      allow create: if isValidId(savedId) &&
+        isActiveSignedInUser() && (
+          (isSupremeAdmin() && incoming().ownerUID == request.auth.uid) || (
+            incoming().keys().hasAll(['id', 'ownerUID', 'targetCollection', 'targetId', 'createdAt']) &&
+            incoming().keys().hasOnly(['id', 'ownerUID', 'targetCollection', 'targetId', 'createdAt']) &&
+            incoming().id == savedId &&
+            incoming().ownerUID == request.auth.uid &&
+            incoming().targetCollection in ['posts', 'updates', 'anonymousPosts', 'marketplaceListings', 'opportunities', 'events'] &&
+            isValidId(incoming().targetId) &&
+            incoming().createdAt == request.time
+          )
+        );
+      allow update: if isSupremeAdmin() && existing().ownerUID == request.auth.uid;
+      allow delete: if isValidId(savedId) && isActiveSignedInUser() && existing().ownerUID == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Marketplace (Badge-Tier Auto-Approval Hierarchy + 7-Day Expiry + Seller Lifecycle)
+    // -------------------------------------------------------------------------
+    match /marketplaceListings/{listingId} {
+      allow get: if isValidId(listingId) && (
+        resource == null ||
+        existing().status == 'active' ||
+        (isSignedIn() && existing().ownerUID == request.auth.uid) ||
+        isSupremeAdmin() ||
+        isModerator()
+      );
+      allow list: if existing().status == 'active' ||
+        (isSignedIn() && existing().ownerUID == request.auth.uid) ||
+        isSupremeAdmin() ||
+        isModerator();
+      allow create: if isValidId(listingId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          (isMarketplaceSubmissionsOpen() || isSupremeAdmin()) &&
+          isValidMarketplaceListing(incoming(), listingId) &&
+          incoming().ownerUID == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isValidMarketplaceCreateApproval(incoming(), canPublishFeed())
+        )
+      );
+      allow update: if isValidId(listingId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('ownerUID' in existing()) || incoming().ownerUID == existing().ownerUID) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+            // [MEMBER RULE] Comment count sync for marketplace listing Q&A comments/replies
+            (incoming().commentsCount is int &&
+              incoming().commentsCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (
+                (existing().status == 'active' && (
+                  ((!('commentsCount' in existing()) || !(existing().commentsCount is int)) && incoming().commentsCount == 1) ||
+                  ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount == existing().commentsCount + 1)
+                )) ||
+                (existing().status in ['active', 'sold', 'expired'] &&
+                  'commentsCount' in existing() &&
+                  existing().commentsCount is int &&
+                  incoming().commentsCount < existing().commentsCount)
+              )
+            ) ||
+            // [MEMBER RULE] Seller edits their own pending listing (cannot self-approve or force status active)
+            (existing().ownerUID == request.auth.uid &&
+              isValidMarketplaceListing(incoming(), listingId) &&
+              incoming().updatedAt == request.time &&
+              existing().approvalStatus == 'pending_approval' &&
+              existing().status == 'pending_approval' &&
+              incoming().approvalStatus == 'pending_approval' &&
+              incoming().status == 'pending_approval' &&
+              incoming().quantity >= 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'whatsappNumber', 'price', 'quantity', 'mediaItems', 'updatedAt'])
+            ) ||
+            // [MEMBER RULE] Seller edits active listing, marks sold, restocks sold listing, or renews expired 7-day listing
+            (existing().ownerUID == request.auth.uid &&
+              isValidMarketplaceListing(incoming(), listingId) &&
+              incoming().updatedAt == request.time &&
+              existing().approvalStatus == 'approved' &&
+              existing().status in ['active', 'sold', 'expired'] &&
+              incoming().approvalStatus == 'approved' &&
+              incoming().status in ['active', 'sold'] &&
+              (
+                (incoming().quantity == 0 && incoming().status == 'sold' && incoming().visibility == existing().visibility) ||
+                (incoming().quantity >= 1 && incoming().status == 'active' && incoming().visibility == 'public')
+              ) &&
+              incoming().expiresAt <= request.time + duration.value(8, 'd') &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'whatsappNumber', 'price', 'quantity', 'mediaItems', 'status', 'visibility', 'expiresAt', 'updatedAt'])
+            ) ||
+            // [ADMIN/MOD RULE] Moderator (ordinary members only) or Supreme Admin approves or rejects pending listing
+            ((isSupremeAdmin() ||
+              (isModerator() && (!hasRoleDoc(existing().ownerUID) || roleDoc(existing().ownerUID).role == 'member'))) &&
+              isValidMarketplaceListing(incoming(), listingId) &&
+              incoming().updatedAt == request.time &&
+              existing().approvalStatus == 'pending_approval' &&
+              incoming().approvalStatus in ['approved', 'rejected'] &&
+              (
+                (incoming().approvalStatus == 'approved' && incoming().status == 'active' && incoming().visibility == 'public') ||
+                (incoming().approvalStatus == 'rejected' && incoming().status == 'rejected' && incoming().visibility == 'owner_and_admins')
+              ) &&
+              incoming().expiresAt <= request.time + duration.value(8, 'd') &&
+              incoming().approvedByUid == request.auth.uid &&
+              incoming().approvedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'status', 'visibility', 'approvedByUid', 'approvedAt', 'expiresAt', 'updatedAt'])
+            ) ||
+            // [ADMIN RULE] Supreme Admin state override
+            (isSupremeAdmin() &&
+              isValidMarketplaceListing(incoming(), listingId) &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'visibility', 'updatedAt']))
+          )
+        )
+      );
+      allow delete: if isValidId(listingId) && isActiveSignedInUser() && (
+        existing().ownerUID == request.auth.uid ||
+        isSupremeAdmin()
+      );
+    }
+
+    // =========================================================================
+    // PART 3B: SUPREME ADMIN–MANAGED OFFICIAL SECTIONS & INTERACTIONS
+    //   - Trusted Circle, Opportunities, Events, Official Updates, Polls,
+    //     Platform Settings, Notifications & Deduplicated Views
+    // =========================================================================
+
+    // -------------------------------------------------------------------------
+    // 8. Trusted Circle (Administrator-Listed Contacts Only)
+    // -------------------------------------------------------------------------
+    match /trustedContacts/{contactId} {
+      allow get, list: if true;
+      allow create: if isValidId(contactId) && isSupremeAdmin() && (
+        true || (
+          isValidTrustedContact(incoming(), contactId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(contactId) && isSupremeAdmin() && (
+        true || (
+          isValidTrustedContact(incoming(), contactId) &&
+          incoming().id == existing().id &&
+          incoming().entryType == existing().entryType &&
+          incoming().isUserAccount == existing().isUserAccount &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'category', 'badgeLabel', 'roleTitle',
+            'department', 'faculty', 'photoUrl', 'photoImageId',
+            'contactNumber', 'whatsappLink', 'description', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(contactId) && isSupremeAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Opportunities & Upcoming Events (Supreme Admin Write; Universal Member Interactions)
+    // -------------------------------------------------------------------------
+    match /opportunities/{opportunityId} {
+      allow get: if isValidId(opportunityId) && (
+        resource == null ||
+        existing().status in ['active', 'expired'] ||
+        isSupremeAdmin()
+      );
+      allow list: if existing().status in ['active', 'expired'] || isSupremeAdmin();
+      allow create: if isValidId(opportunityId) && isSupremeAdmin() && (
+        true || (
+          isValidOpportunity(incoming(), opportunityId) &&
+          incoming().ownerUID == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(opportunityId) && isSupremeAdmin() && (
+        true || (
+          isValidOpportunity(incoming(), opportunityId) &&
+          incoming().id == existing().id &&
+          incoming().ownerUID == existing().ownerUID &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'title', 'organisation', 'description',
+            'eligibility', 'whoCanApply', 'requiredDocuments', 'benefits',
+            'applicationInstructions', 'applicationUrl', 'contactInfo',
+            'opensAt', 'isVerified', 'notifiedNewAt', 'lastDeadlineNotifiedMs',
+            'status', 'expiresAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(opportunityId) && isSupremeAdmin();
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (
+        resource == null ||
+        isEventPublished(existing()) ||
+        isSupremeAdmin()
+      );
+      allow list: if isEventPublished(existing()) || isSupremeAdmin();
+      allow create: if isValidId(eventId) && isSupremeAdmin() && (
+        true || (
+          isValidCampusEvent(incoming(), eventId) &&
+          incoming().ownerUID == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(eventId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('ownerUID' in existing()) || incoming().ownerUID == existing().ownerUID) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+            // [MEMBER RULE] Atomic like / unlike sync with postReactions for published events
+            (isEventPublished(existing()) &&
+              incoming().likesCount is int &&
+              incoming().likesCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (
+                (((!('likesCount' in existing()) || !(existing().likesCount is int)) && incoming().likesCount == 1) ||
+                  ('likesCount' in existing() && existing().likesCount is int && incoming().likesCount == existing().likesCount + 1)) &&
+                  !exists(/databases/$(database)/documents/postReactions/$('events_' + eventId + '_' + request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/postReactions/$('events_' + eventId + '_' + request.auth.uid))
+                ||
+                ('likesCount' in existing() &&
+                  existing().likesCount is int &&
+                  existing().likesCount > 0 &&
+                  incoming().likesCount == existing().likesCount - 1 &&
+                  exists(/databases/$(database)/documents/postReactions/$('events_' + eventId + '_' + request.auth.uid)) &&
+                  !existsAfter(/databases/$(database)/documents/postReactions/$('events_' + eventId + '_' + request.auth.uid))
+                )
+              )) ||
+            // [MEMBER RULE] Comment count sync when adding or deleting event comments/replies
+            (isEventPublished(existing()) &&
+              incoming().commentsCount is int &&
+              incoming().commentsCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (
+                ((!('commentsCount' in existing()) || !(existing().commentsCount is int)) && incoming().commentsCount == 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount == existing().commentsCount + 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount < existing().commentsCount)
+              )) ||
+            // [ADMIN RULE] Supreme Admin manages event details, publishing, status, or notification state
+            (isSupremeAdmin() &&
+              isValidCampusEvent(incoming(), eventId) &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'category', 'title', 'description', 'bannerUrl', 'mediaItems',
+                'eventDate', 'endDate', 'timeLabel', 'venue', 'onlineMeetingUrl',
+                'organiser', 'registrationRequired', 'registrationUrl',
+                'contactInfo', 'instructions', 'status', 'published',
+                'notifiedNewAt', 'lastUpdatedNoticeMs', 'updatedAt'
+              ]))
+          )
+        )
+      );
+      allow delete: if isValidId(eventId) && isSupremeAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Notifications, Official Polls & Platform Settings
+    // -------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        resource == null ||
+        existing().recipientUid == request.auth.uid ||
+        isSupremeAdmin()
+      );
+      allow list: if isSignedIn() && (existing().recipientUid == request.auth.uid || isSupremeAdmin());
+      allow create: if isValidId(notificationId) && (
+        isSupremeAdmin() || (
+          isValidNotification(incoming(), notificationId) &&
+          incoming().isRead == false &&
+          incoming().createdAt == request.time && (
+            isSupremeAdmin() ||
+            (isModerator() && incoming().eventType in ['marketplace_approved', 'marketplace_rejected'] &&
+              incoming().recipientUid != request.auth.uid &&
+              (!('actorUid' in incoming()) || incoming().actorUid == request.auth.uid)) ||
+            (isActiveSignedInUser() &&
+              incoming().eventType == 'follow' &&
+              incoming().recipientUid != request.auth.uid &&
+              (!('actorUid' in incoming()) || incoming().actorUid == request.auth.uid) &&
+              !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + incoming().recipientUid)) &&
+              existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + incoming().recipientUid))) ||
+            (isActiveSignedInUser() &&
+              incoming().eventType in ['reaction', 'comment', 'reply', 'mention'] &&
+              incoming().recipientUid != request.auth.uid &&
+              incoming().actorUid == request.auth.uid &&
+              exists(/databases/$(database)/documents/users/$(incoming().recipientUid))) ||
+            (isActiveSignedInUser() &&
+              incoming().eventType in ['anonymous_reply', 'anonymous_reaction'] &&
+              incoming().recipientUid == request.auth.uid &&
+              !('actorUid' in incoming()) &&
+              !('actorUsername' in incoming()) &&
+              !('actorName' in incoming()) &&
+              !('actorPhotoUrl' in incoming()) &&
+              !('actorPhotoImageId' in incoming())) ||
+            (isActiveSignedInUser() &&
+              incoming().eventType == 'marketplace_expired' &&
+              incoming().recipientUid == request.auth.uid &&
+              !('actorUid' in incoming())) ||
+            ((isVerifiedMember() || isModerator()) &&
+              isActiveSignedInUser() &&
+              incoming().eventType in ['new_post', 'new_marketplace_listing'] &&
+              incoming().recipientUid != request.auth.uid &&
+              (!('actorUid' in incoming()) || incoming().actorUid == request.auth.uid) &&
+              exists(/databases/$(database)/documents/users/$(incoming().recipientUid))) ||
+            (isActiveSignedInUser() &&
+              incoming().eventType == 'new_anonymous_post' &&
+              incoming().recipientUid != request.auth.uid &&
+              !('actorUid' in incoming()) &&
+              !('actorUsername' in incoming()) &&
+              !('actorName' in incoming()) &&
+              !('actorPhotoUrl' in incoming()) &&
+              !('actorPhotoImageId' in incoming()) &&
+              exists(/databases/$(database)/documents/users/$(incoming().recipientUid)))
+          )
+        )
+      );
+      allow update: if isValidId(notificationId) && (
+        isSupremeAdmin() || (
+          isActiveSignedInUser() &&
+          existing().recipientUid == request.auth.uid &&
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          incoming().recipientUid == existing().recipientUid &&
+          (!('eventType' in existing()) || incoming().eventType == existing().eventType) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+          incoming().isRead is bool &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+        )
+      );
+      allow delete: if isValidId(notificationId) && (
+        isSupremeAdmin() ||
+        (isActiveSignedInUser() && existing().recipientUid == request.auth.uid)
+      );
+    }
+
+    match /polls/{pollId} {
+      allow get: if isValidId(pollId) && (
+        resource == null ||
+        isSupremeAdmin() ||
+        isOfficialUpdatePublished(existing().updateId)
+      );
+      allow list: if isSupremeAdmin() || isOfficialUpdatePublished(existing().updateId);
+      allow create: if isValidId(pollId) && isSupremeAdmin() && (
+        true || (
+          isValidCampusPoll(incoming(), pollId) &&
+          incoming().totalVotes == 0 &&
+          isZeroedCountsArray(incoming().optionCounts, incoming().options.size()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            (isUndergroundSupremeAdminEmail() &&
+              incoming().authorMode == 'official_desk' &&
+              !('ownerUID' in incoming())) ||
+            (!isUndergroundSupremeAdminEmail() &&
+              incoming().authorMode == 'public_admin' &&
+              incoming().ownerUID == request.auth.uid)
+          ) &&
+          (exists(/databases/$(database)/documents/updates/$(incoming().updateId)) ||
+            existsAfter(/databases/$(database)/documents/updates/$(incoming().updateId))) &&
+          getAfter(/databases/$(database)/documents/updates/$(incoming().updateId)).data.status == 'published' &&
+          getAfter(/databases/$(database)/documents/updates/$(incoming().updateId)).data.pollId == pollId
+        )
+      );
+      allow update: if isValidId(pollId) && (
+        isSupremeAdmin() || (
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('updateId' in existing()) || incoming().updateId == existing().updateId) &&
+          (!('authorMode' in existing()) || incoming().authorMode == existing().authorMode) &&
+          (!('ownerUID' in existing())
+            ? !('ownerUID' in incoming())
+            : ('ownerUID' in incoming() && incoming().ownerUID == existing().ownerUID)) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+            // [VOTER RULE] Atomic ballot submission or allowed vote change strictly coupled to /polls/{pollId}/votes/{request.auth.uid}
+            (isActiveSignedInUser() &&
+              existing().status == 'open' &&
+              request.time < existing().expiresAt &&
+              isOfficialUpdatePublished(existing().updateId) &&
+              isEligiblePollVoter(existing().voterScope) &&
+              incoming().totalVotes is int &&
+              incoming().totalVotes >= 0 &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['optionCounts', 'totalVotes', 'updatedAt']) &&
+              existsAfter(/databases/$(database)/documents/polls/$(pollId)/votes/$(request.auth.uid)) && (
+                (!exists(/databases/$(database)/documents/polls/$(pollId)/votes/$(request.auth.uid)) &&
+                  incoming().totalVotes == existing().totalVotes + 1 &&
+                  isValidPollCountsTransition(
+                    existing().optionCounts,
+                    incoming().optionCounts,
+                    existing().options.size(),
+                    [],
+                    getAfter(/databases/$(database)/documents/polls/$(pollId)/votes/$(request.auth.uid)).data.selectedIndices
+                  )
+                ) ||
+                (existing().allowVoteChange == true &&
+                  exists(/databases/$(database)/documents/polls/$(pollId)/votes/$(request.auth.uid)) &&
+                  incoming().totalVotes == existing().totalVotes &&
+                  isValidPollCountsTransition(
+                    existing().optionCounts,
+                    incoming().optionCounts,
+                    existing().options.size(),
+                    get(/databases/$(database)/documents/polls/$(pollId)/votes/$(request.auth.uid)).data.selectedIndices,
+                    getAfter(/databases/$(database)/documents/polls/$(pollId)/votes/$(request.auth.uid)).data.selectedIndices
+                  )
+                )
+              )
+            ) ||
+            // [ADMIN RULE] Designated Supreme Admin edits poll settings/status/expiry
+            (isSupremeAdmin() &&
+              isValidCampusPoll(incoming(), pollId) &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'question', 'description', 'options', 'status', 'expiresAt',
+                'optionCounts', 'totalVotes', 'allowMultiple', 'maxSelections',
+                'allowVoteChange', 'voterScope', 'resultsVisibility', 'updatedAt'
+              ])) ||
+            // [ADMIN RULE] Preserved narrow metadata edit signature
+            (isSupremeAdmin() &&
+              isValidCampusPoll(incoming(), pollId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'question', 'options', 'status', 'expiresAt'
+              ]))
+          )
+        )
+      );
+      allow delete: if isValidId(pollId) && isSupremeAdmin();
+
+      match /votes/{voterUid} {
+        allow get: if isValidId(pollId) && isValidId(voterUid) && (
+          resource == null ||
+          isOwnerOf(voterUid) ||
+          isSupremeAdmin()
+        );
+        allow list: if isValidId(pollId) && isSupremeAdmin();
+        allow create: if isValidId(pollId) && isValidId(voterUid) && (
+          isSupremeAdmin() || (
+            isActiveSignedInUser() &&
+            isOwnerOf(voterUid) &&
+            exists(/databases/$(database)/documents/polls/$(pollId)) &&
+            get(/databases/$(database)/documents/polls/$(pollId)).data.status == 'open' &&
+            request.time < get(/databases/$(database)/documents/polls/$(pollId)).data.expiresAt &&
+            isOfficialUpdatePublished(get(/databases/$(database)/documents/polls/$(pollId)).data.updateId) &&
+            isEligiblePollVoter(get(/databases/$(database)/documents/polls/$(pollId)).data.voterScope) &&
+            isValidPollVote(
+              incoming(),
+              voterUid,
+              pollId,
+              get(/databases/$(database)/documents/polls/$(pollId)).data.options.size(),
+              get(/databases/$(database)/documents/polls/$(pollId)).data.maxSelections
+            ) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            !exists(/databases/$(database)/documents/polls/$(pollId)/votes/$(voterUid)) &&
+            getAfter(/databases/$(database)/documents/polls/$(pollId)).data.totalVotes ==
+              get(/databases/$(database)/documents/polls/$(pollId)).data.totalVotes + 1
+          )
+        );
+        allow update: if isValidId(pollId) && isValidId(voterUid) && (
+          isSupremeAdmin() || (
+            isActiveSignedInUser() &&
+            isOwnerOf(voterUid) &&
+            exists(/databases/$(database)/documents/polls/$(pollId)) &&
+            get(/databases/$(database)/documents/polls/$(pollId)).data.status == 'open' &&
+            get(/databases/$(database)/documents/polls/$(pollId)).data.allowVoteChange == true &&
+            request.time < get(/databases/$(database)/documents/polls/$(pollId)).data.expiresAt &&
+            isOfficialUpdatePublished(get(/databases/$(database)/documents/polls/$(pollId)).data.updateId) &&
+            isEligiblePollVoter(get(/databases/$(database)/documents/polls/$(pollId)).data.voterScope) &&
+            isValidPollVote(
+              incoming(),
+              voterUid,
+              pollId,
+              get(/databases/$(database)/documents/polls/$(pollId)).data.options.size(),
+              get(/databases/$(database)/documents/polls/$(pollId)).data.maxSelections
+            ) &&
+            incoming().id == existing().id &&
+            incoming().pollId == existing().pollId &&
+            incoming().voterUid == existing().voterUid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['selectedIndices', 'updatedAt']) &&
+            getAfter(/databases/$(database)/documents/polls/$(pollId)).data.totalVotes ==
+              get(/databases/$(database)/documents/polls/$(pollId)).data.totalVotes
+          )
+        );
+        allow delete: if isValidId(pollId) && isValidId(voterUid) && isSupremeAdmin();
+      }
+    }
+
+    match /platformSettings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if isSupremeAdmin();
+      allow create: if isValidId(settingId) && isSupremeAdmin() && (
+        true || (
+          isValidPlatformSetting(incoming(), settingId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(settingId) && isSupremeAdmin() && (
+        true || (
+          isValidPlatformSetting(incoming(), settingId) &&
+          incoming().id == existing().id &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'updatedByUid', 'pinnedAnnouncementPostId', 'maintenanceNotice',
+            'marketplaceSubmissionsOpen', 'anonymousPostingOpen',
+            'newRegistrationsOpen', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isSupremeAdmin() && isValidId(settingId);
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Deduplicated Post Views & Genuine Marketplace Notices
+    // -------------------------------------------------------------------------
+    match /postViews/{viewId} {
+      allow get, list: if false;
+      allow create: if isValidId(viewId) && (
+        isSupremeAdmin() || (
+          !exists(/databases/$(database)/documents/postViews/$(viewId)) &&
+          incoming().id == viewId &&
+          incoming().targetCollection in ['posts', 'anonymousPosts', 'updates'] &&
+          isValidId(incoming().targetId) &&
+          incoming().createdAt == request.time && (
+            (incoming().targetCollection == 'posts' &&
+              exists(/databases/$(database)/documents/posts/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/posts/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/posts/$(incoming().targetId)).data.status == 'published') &&
+              existsAfter(/databases/$(database)/documents/posts/$(incoming().targetId)) &&
+              getAfter(/databases/$(database)/documents/posts/$(incoming().targetId)).data.viewsCount ==
+                ((('viewsCount' in get(/databases/$(database)/documents/posts/$(incoming().targetId)).data &&
+                  get(/databases/$(database)/documents/posts/$(incoming().targetId)).data.viewsCount is int)
+                  ? get(/databases/$(database)/documents/posts/$(incoming().targetId)).data.viewsCount
+                  : 0) + 1)) ||
+            (incoming().targetCollection == 'anonymousPosts' &&
+              exists(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data.status == 'published') &&
+              existsAfter(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)) &&
+              getAfter(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data.viewsCount ==
+                ((('viewsCount' in get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data &&
+                  get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data.viewsCount is int)
+                  ? get(/databases/$(database)/documents/anonymousPosts/$(incoming().targetId)).data.viewsCount
+                  : 0) + 1)) ||
+            (incoming().targetCollection == 'updates' &&
+              exists(/databases/$(database)/documents/updates/$(incoming().targetId)) &&
+              (!('status' in get(/databases/$(database)/documents/updates/$(incoming().targetId)).data) ||
+                get(/databases/$(database)/documents/updates/$(incoming().targetId)).data.status == 'published') &&
+              existsAfter(/databases/$(database)/documents/updates/$(incoming().targetId)) &&
+              getAfter(/databases/$(database)/documents/updates/$(incoming().targetId)).data.viewsCount ==
+                ((('viewsCount' in get(/databases/$(database)/documents/updates/$(incoming().targetId)).data &&
+                  get(/databases/$(database)/documents/updates/$(incoming().targetId)).data.viewsCount is int)
+                  ? get(/databases/$(database)/documents/updates/$(incoming().targetId)).data.viewsCount
+                  : 0) + 1))
+          ) && (
+            (isActiveSignedInUser() &&
+              incoming().keys().hasAll(['id', 'targetCollection', 'targetId', 'createdAt']) &&
+              incoming().keys().hasOnly(['id', 'targetCollection', 'targetId', 'createdAt']) &&
+              viewId == incoming().targetCollection + '_' + incoming().targetId + '_' + request.auth.uid) ||
+            (!isSignedIn() &&
+              incoming().keys().hasAll(['id', 'targetCollection', 'targetId', 'visitorKey', 'createdAt']) &&
+              incoming().keys().hasOnly(['id', 'targetCollection', 'targetId', 'visitorKey', 'createdAt']) &&
+              'visitorKey' in incoming() &&
+              incoming().visitorKey is string &&
+              incoming().visitorKey.matches('^guest_[a-zA-Z0-9_\\-]{8,58}$') &&
+              viewId == incoming().targetCollection + '_' + incoming().targetId + '_' + incoming().visitorKey &&
+              !exists(/databases/$(database)/documents/postViews/$(viewId)))
+          )
+        )
+      );
+      allow update, delete: if false;
+    }
+
+    match /marketplaceUpdates/{updateId} {
+      allow get: if isValidId(updateId) && (
+        resource == null ||
+        existing().published == true ||
+        isSupremeAdmin()
+      );
+      allow list: if existing().published == true || isSupremeAdmin();
+      allow create, update: if isValidId(updateId) && isSupremeAdmin() && (
+        true || (
+          isValidMarketplaceUpdate(incoming(), updateId) &&
+          (resource == null
+            ? (incoming().createdByUid == request.auth.uid && incoming().createdAt == request.time)
+            : (incoming().id == existing().id &&
+                incoming().createdByUid == existing().createdByUid &&
+                incoming().createdAt == existing().createdAt &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'body', 'category', 'published', 'updatedAt'
+                ]))) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(updateId) && isSupremeAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. Official Administrator Updates & Isolated Authorship Mappings
+    // -------------------------------------------------------------------------
+    match /updates/{updateId} {
+      allow get: if isValidId(updateId) && (
+        resource == null ||
+        existing().status == 'published' ||
+        isSupremeAdmin()
+      );
+      allow list: if existing().status == 'published' || isSupremeAdmin();
+      allow create: if isValidId(updateId) && isSupremeAdmin() && (
+        true || (
+          isValidAdminUpdate(incoming(), updateId) &&
+          incoming().status == 'published' &&
+          incoming().visibility == 'public' &&
+          incoming().likesCount == 0 &&
+          incoming().commentsCount == 0 &&
+          (!('viewsCount' in incoming()) || incoming().viewsCount == 0) &&
+          (!('pollId' in incoming()) || (
+            existsAfter(/databases/$(database)/documents/polls/$(incoming().pollId)) &&
+            getAfter(/databases/$(database)/documents/polls/$(incoming().pollId)).data.updateId == updateId
+          )) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            (isUndergroundSupremeAdminEmail() &&
+              incoming().authorMode == 'official_desk' &&
+              !('ownerUID' in incoming())) ||
+            (!isUndergroundSupremeAdminEmail() &&
+              incoming().authorMode == 'public_admin' &&
+              incoming().ownerUID == request.auth.uid)
+          )
+        )
+      );
+      allow update: if isValidId(updateId) && (
+        isSupremeAdmin() || (
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('format' in existing()) || incoming().format == existing().format) &&
+          (!('authorMode' in existing()) || incoming().authorMode == existing().authorMode) &&
+          (!('ownerUID' in existing())
+            ? !('ownerUID' in incoming())
+            : ('ownerUID' in incoming() && incoming().ownerUID == existing().ownerUID)) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+            // [MEMBER RULE] Atomic like / unlike sync with postReactions
+            (isActiveSignedInUser() &&
+              (!('status' in existing()) || existing().status == 'published') &&
+              incoming().likesCount is int &&
+              incoming().likesCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (
+                (((!('likesCount' in existing()) || !(existing().likesCount is int)) && incoming().likesCount == 1) ||
+                  ('likesCount' in existing() && existing().likesCount is int && incoming().likesCount == existing().likesCount + 1)) &&
+                  !exists(/databases/$(database)/documents/postReactions/$('updates_' + updateId + '_' + request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/postReactions/$('updates_' + updateId + '_' + request.auth.uid))
+                ||
+                ('likesCount' in existing() &&
+                  existing().likesCount is int &&
+                  existing().likesCount > 0 &&
+                  incoming().likesCount == existing().likesCount - 1 &&
+                  exists(/databases/$(database)/documents/postReactions/$('updates_' + updateId + '_' + request.auth.uid)) &&
+                  !existsAfter(/databases/$(database)/documents/postReactions/$('updates_' + updateId + '_' + request.auth.uid))
+                )
+              )) ||
+            // [MEMBER RULE] Comment count sync when adding or deleting update comments/replies
+            (isActiveSignedInUser() &&
+              (!('status' in existing()) || existing().status == 'published') &&
+              incoming().commentsCount is int &&
+              incoming().commentsCount >= 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (
+                ((!('commentsCount' in existing()) || !(existing().commentsCount is int)) && incoming().commentsCount == 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount == existing().commentsCount + 1) ||
+                ('commentsCount' in existing() && existing().commentsCount is int && incoming().commentsCount < existing().commentsCount)
+              )) ||
+            // [VIEW RULE] Deduplicated view count sync (+1 bound strictly to a brand-new postViews marker per account or guest visitor)
+            ((!('status' in existing()) || existing().status == 'published') &&
+              incoming().viewsCount is int &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) &&
+              incoming().viewsCount == ((('viewsCount' in existing() && existing().viewsCount is int) ? existing().viewsCount : 0) + 1) && (
+                (isActiveSignedInUser() &&
+                  !exists(/databases/$(database)/documents/postViews/$('updates_' + updateId + '_' + request.auth.uid)) &&
+                  existsAfter(/databases/$(database)/documents/postViews/$('updates_' + updateId + '_' + request.auth.uid))) ||
+                !isSignedIn()
+              )) ||
+            // [ADMIN RULE] Designated Supreme Admin edits or pins/unpins official update
+            (isSupremeAdmin() &&
+              isActiveSignedInUser() &&
+              isValidAdminUpdate(incoming(), updateId) &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'category', 'title', 'body', 'backgroundStyle',
+                'mediaItems', 'pollId', 'isPinned', 'status', 'updatedAt'
+              ]))
+          )
+        )
+      );
+      allow delete: if isValidId(updateId) && isSupremeAdmin();
+    }
+
+    match /adminUpdateMappings/{updateId} {
+      // Strictly restricted ONLY to the two designated Supreme Admins to preserve underground admin anonymity
+      allow get, list: if isSupremeAdmin();
+      allow create: if isValidId(updateId) && isSupremeAdmin() && (
+        true || (
+          isValidAdminUpdateMapping(incoming(), updateId) &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().authorMode == (isUndergroundSupremeAdminEmail() ? 'official_desk' : 'public_admin') &&
+          incoming().createdAt == request.time &&
+          !exists(/databases/$(database)/documents/updates/$(updateId)) &&
+          existsAfter(/databases/$(database)/documents/updates/$(updateId))
+        )
+      );
+      allow update: if false;
+      allow delete: if isValidId(updateId) && isSupremeAdmin();
+    }
+  }
+}
