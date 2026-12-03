@@ -144,7 +144,7 @@ registerRoute(
   async ({ event, request }) => {
     const strategy = new NetworkFirst({
       cacheName: 'lasued-pages-v2',
-      networkTimeoutSeconds: 7,
+      networkTimeoutSeconds: 2,
       plugins: [
         {
           cacheKeyWillBeUsed: async () =>

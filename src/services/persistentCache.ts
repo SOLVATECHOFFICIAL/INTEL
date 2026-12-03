@@ -114,6 +114,38 @@ function estimateJsonBytes(value: unknown): number {
   }
 }
 
+const IDB_OPEN_TIMEOUT_MS = 450;
+const IDB_READ_TIMEOUT_MS = 500;
+
+function withIdbTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T
+): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let finished = false;
+    const timer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      resolve(fallback);
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve(fallback);
+      }
+    );
+  });
+}
+
 function openCacheDb(): Promise<IDBDatabase | null> {
   if (!isIndexedDbSupported()) {
     return Promise.resolve(null);
@@ -123,6 +155,21 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   }
 
   dbOpenPromise = new Promise<IDBDatabase | null>((resolve) => {
+    let settled = false;
+    const finish = (database: IDBDatabase | null, clearCache = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(openTimer);
+      if (clearCache) {
+        dbOpenPromise = null;
+      }
+      resolve(database);
+    };
+
+    const openTimer = setTimeout(() => {
+      finish(null, true);
+    }, IDB_OPEN_TIMEOUT_MS);
+
     try {
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
 
@@ -156,19 +203,17 @@ function openCacheDb(): Promise<IDBDatabase | null> {
           database.close();
           dbOpenPromise = null;
         };
-        resolve(database);
+        finish(database, false);
       };
 
       request.onerror = () => {
-        dbOpenPromise = null;
-        resolve(null);
+        finish(null, true);
       };
       request.onblocked = () => {
-        resolve(null);
+        finish(null, true);
       };
     } catch {
-      dbOpenPromise = null;
-      resolve(null);
+      finish(null, true);
     }
   });
 
@@ -301,11 +346,24 @@ export async function readPersistentContent<T>(
 
   try {
     const tx = database.transaction(STORE_CONTENT, 'readonly');
-    const record = (await idbRequestPromise(
-      tx.objectStore(STORE_CONTENT).get(key)
+    const record = (await withIdbTimeout(
+      idbRequestPromise(tx.objectStore(STORE_CONTENT).get(key)),
+      IDB_READ_TIMEOUT_MS,
+      undefined
     )) as ContentRecord<T> | undefined;
 
     if (!record) {
+      if (fallbackHit) {
+        const maxAge =
+          options.maxAgeMs ??
+          (fallbackHit.scope === 'private'
+            ? DEFAULT_PRIVATE_CONTENT_MAX_AGE_MS
+            : DEFAULT_PUBLIC_CONTENT_MAX_AGE_MS);
+        if (Date.now() - fallbackHit.cachedAt <= maxAge) {
+          perfMetrics.recordHit('idb_content');
+          return fallbackHit.value as T;
+        }
+      }
       perfMetrics.recordMiss('idb_content');
       return null;
     }
@@ -549,10 +607,17 @@ export async function readPersistentMediaAsset(
 
   try {
     const tx = database.transaction(STORE_MEDIA, 'readonly');
-    const record = (await idbRequestPromise(
-      tx.objectStore(STORE_MEDIA).get(cacheKey)
+    const record = (await withIdbTimeout(
+      idbRequestPromise(tx.objectStore(STORE_MEDIA).get(cacheKey)),
+      IDB_READ_TIMEOUT_MS,
+      undefined
     )) as MediaIdbRecord | undefined;
-    if (!record) return null;
+    if (!record) {
+      if (fallback && Date.now() - fallback.cachedAt <= MEDIA_MAX_AGE_MS) {
+        return normalizeMediaAssetFromRecord(fallback);
+      }
+      return null;
+    }
     if (Date.now() - record.cachedAt > MEDIA_MAX_AGE_MS) {
       void deletePersistentMediaByPredicate((k) => k === cacheKey);
       return null;

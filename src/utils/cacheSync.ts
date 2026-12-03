@@ -1002,3 +1002,39 @@ class InternalPerformanceMetrics {
 }
 
 export const perfMetrics = new InternalPerformanceMetrics();
+
+/**
+ * Bounds async network/storage calls so slow or stalled mobile connections fail
+ * cleanly instead of leaving loaders spinning indefinitely.
+ */
+export function withOperationTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage = 'Request timed out. Please check your connection and try again.'
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}

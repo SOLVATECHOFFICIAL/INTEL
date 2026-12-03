@@ -12,7 +12,10 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { COLLECTION_NAMES } from '../types/database';
-import { SingleFlightRegistry } from '../utils/cacheSync';
+import {
+  SingleFlightRegistry,
+  withOperationTimeout,
+} from '../utils/cacheSync';
 import { subscribeCacheMutations } from './cacheInvalidation';
 
 export interface SingleFieldFilter {
@@ -63,8 +66,10 @@ export async function fetchCollectionDocsPaginated<T = Record<string, unknown>>(
     }
     constraints.push(limit(fetchCount));
 
-    const snap = await getDocs(
-      query(collection(db, options.collectionName), ...constraints)
+    const snap = await withOperationTimeout(
+      getDocs(query(collection(db, options.collectionName), ...constraints)),
+      12_000,
+      'Loading took longer than expected. Please check your connection and try again.'
     );
     if (snap.empty) {
       break;
@@ -94,7 +99,7 @@ interface ShortCollectionCacheEntry {
   items: unknown[];
 }
 
-const SHORT_CACHE_TTL_MS = 10_000;
+const SHORT_CACHE_TTL_MS = 20_000;
 const shortCollectionCache = new Map<string, ShortCollectionCacheEntry>();
 const noIndexSingleFlight = new SingleFlightRegistry();
 
