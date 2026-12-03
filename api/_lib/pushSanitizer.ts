@@ -95,6 +95,9 @@ export function sanitizeInternalTargetPath(
 
 export function mapEventTypeToPrefKey(eventType: string): string | null {
   switch (eventType) {
+    case 'new_post':
+    case 'new_anonymous_post':
+      return 'new_posts';
     case 'reaction':
       return 'likes';
     case 'comment':
@@ -108,6 +111,7 @@ export function mapEventTypeToPrefKey(eventType: string): string | null {
       return 'anonymous_replies';
     case 'follow':
       return 'followers';
+    case 'new_marketplace_listing':
     case 'marketplace_approved':
     case 'marketplace_rejected':
     case 'marketplace_expired':
@@ -178,7 +182,8 @@ export function sanitizePushPayloadForClient(input: {
 }): SanitizedPushClientPayload {
   const isAnonymous =
     input.eventType === 'anonymous_reply' ||
-    input.eventType === 'anonymous_reaction';
+    input.eventType === 'anonymous_reaction' ||
+    input.eventType === 'new_anonymous_post';
   const rawTitle =
     typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : '';
   const safeTitle = isAnonymous
@@ -186,7 +191,9 @@ export function sanitizePushPayloadForClient(input: {
         rawTitle ||
         (input.eventType === 'anonymous_reaction'
           ? 'New like in The Unfiltered'
-          : 'New reply in The Unfiltered')
+          : input.eventType === 'new_anonymous_post'
+            ? 'New post in The Unfiltered'
+            : 'New reply in The Unfiltered')
       ).slice(0, 120)
     : (rawTitle || 'LASUED Intel Update').slice(0, 120);
 

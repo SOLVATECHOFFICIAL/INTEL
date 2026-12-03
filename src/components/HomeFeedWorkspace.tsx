@@ -76,7 +76,6 @@ import {
   toPublicProfileProjection,
 } from '../utils/authValidation';
 import {
-  buildCombinedHomeForYouStream,
   buildCombinedHomeLatestStream,
   loadDismissedRecommendationKeys,
   recordFeedBehaviorSignal,
@@ -594,7 +593,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
           ? mergeCommunityPostItems({
               existing: postItemsRef.current,
               incoming: page.items,
-              preferIncomingOrder: false,
+              preferIncomingOrder: true,
               preserveTail: true,
             })
           : page.items
@@ -604,7 +603,6 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
         ? anonPage?.items ?? anonymousItemsRef.current
         : [];
       const effectiveDiscovery = discoveryRef.current;
-      const effectiveRanking = rankingOptionsRef.current;
       const nextFollowedUids = page?.followedUids ?? [];
 
       if (mode === 'background' && currentStreamIdsRef.current.length > 0) {
@@ -628,7 +626,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
         const followedSet = new Set(nextFollowedUids);
         const incomingStream: CombinedHomeStreamEntry[] =
           targetTab === 'for-you'
-            ? buildCombinedHomeForYouStream({
+            ? buildCombinedHomeLatestStream({
                 updates: nextUpdates,
                 posts: nextPosts,
                 anonymousPosts: [
@@ -637,14 +635,6 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
                     (item) => item.post
                   ),
                 ],
-                rankingOptions: effectiveRanking
-                  ? { ...effectiveRanking, followedUids: followedSet }
-                  : undefined,
-                recommendedPeople: effectiveDiscovery?.recommendedPeople,
-                recommendedEvents: effectiveDiscovery?.recommendedEvents,
-                recommendedOpportunities:
-                  effectiveDiscovery?.recommendedOpportunities,
-                dismissedKeys: nextDismissed,
               })
             : targetTab === 'latest'
               ? buildCombinedHomeLatestStream({
@@ -665,19 +655,23 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
                   anonymousPosts: [],
                 });
 
-        const baseIds = currentStreamIdsRef.current.map((id) => ({ id }));
-        const mergedStream = mergeAnchoredFeedStream<{ id: string }>({
-          existing: baseIds,
-          incoming: incomingStream.map((entry) => ({ id: entry.id })),
-          anchorId,
-          isScrolledMidFeed,
-          fallbackPrependUnseen: true,
-          pruneMissing: true,
-        });
-        setAnchoredOrderState({
-          key: tabKey,
-          ids: mergedStream.items.map((item) => item.id),
-        });
+        if (!isScrolledMidFeed) {
+          setAnchoredOrderState({ key: tabKey, ids: [] });
+        } else {
+          const baseIds = currentStreamIdsRef.current.map((id) => ({ id }));
+          const mergedStream = mergeAnchoredFeedStream<{ id: string }>({
+            existing: baseIds,
+            incoming: incomingStream.map((entry) => ({ id: entry.id })),
+            anchorId,
+            isScrolledMidFeed,
+            fallbackPrependUnseen: true,
+            pruneMissing: true,
+          });
+          setAnchoredOrderState({
+            key: tabKey,
+            ids: mergedStream.items.map((item) => item.id),
+          });
+        }
       } else if (mode === 'initial') {
         setAnchoredOrderState({ key: tabKey, ids: [] });
       }
@@ -983,6 +977,20 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
           else next.delete(event.postId);
           return next;
         });
+      } else if (event.type === 'community_post_created') {
+        const createdId = `post_${event.post.id}`;
+        setAnchoredOrderState((prev) =>
+          prev.key === `${viewerKey}:${activeFeedTab}` && prev.ids.length > 0
+            ? {
+                key: prev.key,
+                ids: [createdId, ...prev.ids.filter((id) => id !== createdId)],
+              }
+            : prev
+        );
+        setPostItems((prev) => [
+          { post: event.post, author: event.author },
+          ...prev.filter((item) => item.post.id !== event.post.id),
+        ]);
       } else if (event.type === 'community_post_updated') {
         setPostItems((prev) =>
           prev.map((item) =>
@@ -1308,27 +1316,17 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
       ...anonymousItems,
       ...(discovery?.recommendedAnonymous ?? []).map((item) => item.post),
     ];
-    return buildCombinedHomeForYouStream({
+    return buildCombinedHomeLatestStream({
       updates: updateItems,
       posts: displayedPostItems,
       anonymousPosts: mergedAnonymous,
-      rankingOptions: rankingOptions
-        ? { ...rankingOptions, followedUids: new Set(followedUids) }
-        : undefined,
-      recommendedPeople: discovery?.recommendedPeople,
-      recommendedEvents: discovery?.recommendedEvents,
-      recommendedOpportunities: discovery?.recommendedOpportunities,
-      dismissedKeys,
     });
   }, [
     activeFeedTab,
     updateItems,
     displayedPostItems,
     anonymousItems,
-    rankingOptions,
-    followedUids,
     discovery,
-    dismissedKeys,
   ]);
 
   const combinedLatestStream = useMemo(() => {
@@ -1355,34 +1353,17 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
     });
   }, [activeFeedTab, updateItems, displayedPostItems, followedUids]);
 
-  const pinnedAnnouncementId =
-    platformSettings?.pinnedAnnouncementPostId?.trim() || null;
-
   const computedActiveStream = useMemo<CombinedHomeStreamEntry[]>(() => {
-    const base =
-      activeFeedTab === 'for-you'
-        ? combinedForYouStream
-        : activeFeedTab === 'latest'
-          ? combinedLatestStream
-          : followingStream;
-    if (!pinnedAnnouncementId || base.length <= 1) {
-      return base;
-    }
-    const pinnedIdx = base.findIndex((entry) => {
-      if (entry.id === pinnedAnnouncementId) return true;
-      if (entry.kind === 'post') return entry.item.post.id === pinnedAnnouncementId;
-      if (entry.kind === 'update') return entry.item.update.id === pinnedAnnouncementId;
-      if (entry.kind === 'anonymous') return entry.post.id === pinnedAnnouncementId;
-      return false;
-    });
-    if (pinnedIdx <= 0) return base;
-    return [base[pinnedIdx], ...base.slice(0, pinnedIdx), ...base.slice(pinnedIdx + 1)];
+    return activeFeedTab === 'for-you'
+      ? combinedForYouStream
+      : activeFeedTab === 'latest'
+        ? combinedLatestStream
+        : followingStream;
   }, [
     activeFeedTab,
     combinedForYouStream,
     combinedLatestStream,
     followingStream,
-    pinnedAnnouncementId,
   ]);
 
   const displayedStream = useMemo<CombinedHomeStreamEntry[]>(() => {

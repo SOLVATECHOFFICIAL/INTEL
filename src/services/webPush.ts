@@ -1028,7 +1028,8 @@ export async function dispatchLocalAllowedNotificationsBatch(
     const item = allowedItems[i];
     const isAnon =
       item.eventType === 'anonymous_reply' ||
-      item.eventType === 'anonymous_reaction';
+      item.eventType === 'anonymous_reaction' ||
+      item.eventType === 'new_anonymous_post';
     const tag = isAnon
       ? `anon_${item.id.slice(0, 48)}`
       : `notif_${item.id.slice(0, 60)}`;

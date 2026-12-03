@@ -94,11 +94,14 @@ import {
   createSafeMemberNotification,
   fetchAllActiveDirectoryRecipientUids,
   fetchPublicProfileProjectionsByUids,
+  isAuthorUidPubliclySuspendedOrUnavailable,
   resolveUserUidsByUsernames,
 } from './firestoreFoundation';
 import {
   buildCommentNotificationId,
   buildMentionNotificationId,
+  buildNewAnonymousPostNotificationId,
+  buildNewPostNotificationId,
   buildReactionNotificationId,
   buildReplyNotificationId,
   extractMentionedUsernames,
@@ -765,6 +768,11 @@ export async function createCommunityPostWithMedia(input: {
       actorUid: input.ownerUID,
       reason: 'official',
     });
+  } else {
+    void notifyUsersOfNewCommunityPost({
+      post: createdPost,
+      actorUid: input.ownerUID,
+    });
   }
 
   return createdPost;
@@ -857,6 +865,175 @@ export async function notifyUsersOfImportantCampusPost(input: {
     }
   } catch {
     // Non-blocking fan-out: post creation/flagging remains intact
+  }
+}
+
+export async function notifyUsersOfNewCommunityPost(input: {
+  post: Pick<CommunityPost, 'id' | 'title' | 'body' | 'category' | 'mediaItems' | 'ownerUID'>;
+  actorUid: string;
+}): Promise<void> {
+  if (!isValidFirestoreId(input.post.id) || !isValidFirestoreId(input.actorUid)) {
+    return;
+  }
+
+  try {
+    const isUnderground = isUndergroundSupremeAdminUser(auth.currentUser);
+    const recipientUids = await fetchAllActiveDirectoryRecipientUids({
+      excludeUid: input.actorUid,
+    });
+
+    if (recipientUids.length === 0) return;
+
+    const rawHeadline = input.post.title?.trim()
+      ? `New Campus Post: ${input.post.title.trim()}`
+      : `New Campus Post in ${input.post.category || 'Campus Feed'}`;
+    const headline = summarizeNotificationExcerpt(rawHeadline, 140);
+    const bodyExcerpt = summarizeNotificationExcerpt(input.post.body, 220);
+    const targetPath = `/?view=for-you&postId=${input.post.id}`;
+    const targetImageId = input.post.mediaItems?.[0]?.imageId;
+
+    const CHUNK_SIZE = 380;
+    const createdNotificationIds: string[] = [];
+
+    for (let i = 0; i < recipientUids.length; i += CHUNK_SIZE) {
+      const chunk = recipientUids.slice(i, i + CHUNK_SIZE);
+      const chunkEntries = chunk.map((uid) => ({
+        uid,
+        notifId: buildNewPostNotificationId(input.post.id, uid),
+      }));
+
+      await commitWriteBatchWithRetry(
+        (batch) => {
+          for (const entry of chunkEntries) {
+            const notifDoc: Record<string, unknown> = {
+              id: entry.notifId,
+              recipientUid: entry.uid,
+              eventType: 'new_post',
+              title: headline,
+              targetPath,
+              isRead: false,
+              createdAt: serverTimestamp(),
+            };
+            if (bodyExcerpt) {
+              notifDoc.body = bodyExcerpt;
+            }
+            if (targetImageId && isValidFirestoreId(targetImageId)) {
+              notifDoc.targetImageId = targetImageId;
+            }
+            if (!isUnderground) {
+              notifDoc.actorUid = input.actorUid;
+            }
+            batch.set(
+              doc(db, COLLECTION_NAMES.notifications, entry.notifId),
+              notifDoc
+            );
+          }
+        },
+        OperationType.CREATE,
+        COLLECTION_NAMES.notifications,
+        input.actorUid
+      );
+
+      for (const entry of chunkEntries) {
+        createdNotificationIds.push(entry.notifId);
+      }
+    }
+
+    if (createdNotificationIds.length > 0) {
+      void triggerBestEffortPushBroadcast({
+        eventType: 'new_post',
+        title: headline,
+        body: bodyExcerpt || undefined,
+        targetPath,
+        recipientUids,
+        notificationIds: createdNotificationIds,
+      });
+    }
+  } catch {
+    // Non-blocking fan-out: post creation remains intact
+  }
+}
+
+export async function notifyUsersOfNewAnonymousPost(input: {
+  post: Pick<AnonymousPost, 'id' | 'body' | 'category' | 'mediaItems'>;
+  actorUid: string;
+}): Promise<void> {
+  if (!isValidFirestoreId(input.post.id) || !isValidFirestoreId(input.actorUid)) {
+    return;
+  }
+
+  try {
+    const recipientUids = await fetchAllActiveDirectoryRecipientUids({
+      excludeUid: input.actorUid,
+    });
+
+    if (recipientUids.length === 0) return;
+
+    const headline = summarizeNotificationExcerpt(
+      `New anonymous post in ${input.post.category || 'The Unfiltered'}`,
+      140
+    );
+    const bodyExcerpt = summarizeNotificationExcerpt(input.post.body, 220);
+    const targetPath = `/?view=anonymous&postId=${input.post.id}`;
+    const targetImageId = input.post.mediaItems?.[0]?.imageId;
+
+    const CHUNK_SIZE = 380;
+    const createdNotificationIds: string[] = [];
+
+    for (let i = 0; i < recipientUids.length; i += CHUNK_SIZE) {
+      const chunk = recipientUids.slice(i, i + CHUNK_SIZE);
+      const chunkEntries = chunk.map((uid) => ({
+        uid,
+        notifId: buildNewAnonymousPostNotificationId(input.post.id, uid),
+      }));
+
+      await commitWriteBatchWithRetry(
+        (batch) => {
+          for (const entry of chunkEntries) {
+            // Strictly omit all actor identity fields on anonymous notifications
+            const notifDoc: Record<string, unknown> = {
+              id: entry.notifId,
+              recipientUid: entry.uid,
+              eventType: 'new_anonymous_post',
+              title: headline,
+              targetPath,
+              isRead: false,
+              createdAt: serverTimestamp(),
+            };
+            if (bodyExcerpt) {
+              notifDoc.body = bodyExcerpt;
+            }
+            if (targetImageId && isValidFirestoreId(targetImageId)) {
+              notifDoc.targetImageId = targetImageId;
+            }
+            batch.set(
+              doc(db, COLLECTION_NAMES.notifications, entry.notifId),
+              notifDoc
+            );
+          }
+        },
+        OperationType.CREATE,
+        COLLECTION_NAMES.notifications,
+        input.actorUid
+      );
+
+      for (const entry of chunkEntries) {
+        createdNotificationIds.push(entry.notifId);
+      }
+    }
+
+    if (createdNotificationIds.length > 0) {
+      void triggerBestEffortPushBroadcast({
+        eventType: 'new_anonymous_post',
+        title: headline,
+        body: bodyExcerpt || undefined,
+        targetPath,
+        recipientUids,
+        notificationIds: createdNotificationIds,
+      });
+    }
+  } catch {
+    // Non-blocking fan-out: anonymous post creation remains intact
   }
 }
 
@@ -989,6 +1166,10 @@ export async function createAnonymousPostWithMedia(input: {
     updatedAt: Date.now(),
   };
   notifyAnonymousPostCreated(createdAnonPost, input.authorUid);
+  void notifyUsersOfNewAnonymousPost({
+    post: createdAnonPost,
+    actorUid: input.authorUid,
+  });
   return createdAnonPost;
 }
 
@@ -2675,6 +2856,20 @@ export async function fetchSinglePublishedPostWithAuthor(
         author = authorMap.get(post.ownerUID) ?? null;
       } catch {
         author = null;
+      }
+    }
+
+    const viewerUid = auth.currentUser?.uid ?? null;
+    if (viewerUid !== post.ownerUID) {
+      if (author?.accountStatus === 'suspended') {
+        return null;
+      }
+      if (
+        !author &&
+        (post.authorRole !== 'supreme_admin' ||
+          isAuthorUidPubliclySuspendedOrUnavailable(post.ownerUID))
+      ) {
+        return null;
       }
     }
 

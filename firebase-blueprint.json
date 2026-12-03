@@ -417,7 +417,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "eventType": { "type": "string", "enum": ["follow", "comment", "reply", "mention", "anonymous_reply", "anonymous_reaction", "reaction", "marketplace_approved", "marketplace_rejected", "marketplace_expired", "new_opportunity", "new_event", "badge_change", "account_change", "announcement", "official_update"] },
+        "eventType": { "type": "string", "enum": ["follow", "comment", "reply", "mention", "anonymous_reply", "anonymous_reaction", "reaction", "marketplace_approved", "marketplace_rejected", "marketplace_expired", "new_post", "new_anonymous_post", "new_marketplace_listing", "new_opportunity", "new_event", "badge_change", "account_change", "announcement", "official_update"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "body": { "type": "string", "maxLength": 500 },
         "targetPath": { "type": "string", "maxLength": 256 },

@@ -39,9 +39,11 @@ import {
   checkUsernameAvailability,
   deleteOwnMemberFirestoreData,
   subscribePresencePermissionBlocked,
-  updateMemberAccountProfileAndUsername,
-  updateMemberPrivacySettings,
 } from '../../services/firestoreFoundation';
+import {
+  updatePublicPrivacySettings,
+  updatePublicProfileAndUsername,
+} from '../../services/publicProfileUpdate';
 import {
   getAccountSectionSnapshot,
   saveAccountSectionSnapshot,
@@ -387,13 +389,13 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   };
 
   const handleTogglePublicWhatsapp = async () => {
-    if (!user || !profile || isSuspended || togglingWhatsapp) return;
+    if (!user || !profile || togglingWhatsapp) return;
     setTogglingWhatsapp(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
       const nextShow = !(profile.showWhatsappPublicly ?? true);
-      await updateMemberPrivacySettings(user.uid, {
+      await updatePublicPrivacySettings(user.uid, {
         showWhatsappPublicly: nextShow,
       });
       await refreshAccountState();
@@ -415,7 +417,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   };
 
   const handleToggleOnlineStatus = async () => {
-    if (!user || !profile || isSuspended || togglingPresence || isUndergroundAdmin) {
+    if (!user || !profile || togglingPresence || isUndergroundAdmin) {
       return;
     }
     setTogglingPresence(true);
@@ -423,7 +425,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     setStatusMessage(null);
     try {
       const nextShow = !(profile.showOnlineStatus ?? true);
-      await updateMemberPrivacySettings(user.uid, {
+      await updatePublicPrivacySettings(user.uid, {
         showOnlineStatus: nextShow,
       });
       await refreshAccountState();
@@ -632,7 +634,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
-              Your account is suspended. Profile edits and protected actions are paused.
+              Your account is suspended. Other members cannot find your profile or posts, while you can still view and update your own profile, username, photos, and settings anytime.
             </span>
           </div>
         )}
@@ -1035,7 +1037,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                       role="switch"
                       aria-checked={profile ? (profile.showWhatsappPublicly ?? true) : true}
                       aria-label="Show WhatsApp contact button on public profile"
-                      disabled={!profile || isSuspended || togglingWhatsapp}
+                      disabled={!profile || togglingWhatsapp}
                       onClick={() => void handleTogglePublicWhatsapp()}
                       className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
                         (profile?.showWhatsappPublicly ?? true)
@@ -1096,7 +1098,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                         aria-checked={profile ? (profile.showOnlineStatus ?? true) : true}
                         aria-label="Show online and last seen status on profile"
                         data-testid="toggle-online-status"
-                        disabled={!profile || isSuspended || togglingPresence}
+                        disabled={!profile || togglingPresence}
                         onClick={() => void handleToggleOnlineStatus()}
                         className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
                           (profile?.showOnlineStatus ?? true)
@@ -1189,7 +1191,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                             role="switch"
                             aria-checked={enabled}
                             aria-label={`Toggle ${opt.label} notifications`}
-                            disabled={isSuspended}
                             onClick={() => {
                               setErrorMessage(null);
                               setStatusMessage(null);
@@ -1340,7 +1341,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                           key={topic}
                           type="button"
                           aria-pressed={selected}
-                          disabled={isSuspended}
                           onClick={() => {
                             setErrorMessage(null);
                             setStatusMessage(null);
@@ -1642,7 +1642,7 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
 
   const handleSaveProfile = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isSavingProfile || isSuspended) return;
+    if (isSavingProfile) return;
 
     const sanitizeStoredUrl = (raw: string): string => {
       const trimmed = raw.trim();
@@ -1684,7 +1684,7 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
     setInlineFeedback(null);
     setIsSavingProfile(true);
     try {
-      const result = await updateMemberAccountProfileAndUsername(
+      const result = await updatePublicProfileAndUsername(
         uid,
         currentUsername,
         payload,
@@ -1755,7 +1755,6 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
             id="settings-fullname"
             type="text"
             required
-            disabled={isSuspended}
             value={editFullName}
             onChange={(e) => setEditFullName(e.target.value)}
             className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1778,7 +1777,6 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
             id="settings-username"
             type="text"
             required
-            disabled={isSuspended}
             value={editUsername}
             onChange={(e) => handleUsernameChange(e.target.value)}
             className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1818,7 +1816,6 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
           <input
             id="settings-department"
             type="text"
-            disabled={isSuspended}
             value={editDepartment}
             onChange={(e) => setEditDepartment(e.target.value)}
             className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1840,7 +1837,6 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
           <input
             id="settings-faculty"
             type="text"
-            disabled={isSuspended}
             value={editFaculty}
             onChange={(e) => setEditFaculty(e.target.value)}
             placeholder="e.g. Science and Technology Education"
@@ -1862,7 +1858,6 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
           </label>
           <select
             id="settings-level"
-            disabled={isSuspended}
             value={editLevel}
             onChange={(e) => setEditLevel(e.target.value)}
             className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1892,7 +1887,6 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
           </label>
           <select
             id="settings-account-category"
-            disabled={isSuspended}
             value={editAccountCategory}
             onChange={(e) => setEditAccountCategory(e.target.value)}
             className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1980,9 +1974,7 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
       <div className="pt-1">
         <button
           type="submit"
-          disabled={
-            isSavingProfile || isSuspended || usernameStatus.state === 'taken'
-          }
+          disabled={isSavingProfile || usernameStatus.state === 'taken'}
           className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#1E88E5] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1565C0] disabled:opacity-60"
         >
           {isSavingProfile && (

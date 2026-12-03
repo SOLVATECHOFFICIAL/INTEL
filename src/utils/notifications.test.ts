@@ -15,6 +15,9 @@ import {
   buildMarketplaceExpiredNotificationId,
   buildMarketplaceReviewNotificationId,
   buildMentionNotificationId,
+  buildNewAnonymousPostNotificationId,
+  buildNewMarketplaceListingNotificationId,
+  buildNewPostNotificationId,
   buildOfficialUpdateNotificationId,
   buildReactionNotificationId,
   buildReplyNotificationId,
@@ -77,6 +80,9 @@ test('deterministic notification ID builders prevent duplicates and enforce Fire
     buildMarketplaceExpiredNotificationId(longId),
     buildAnnouncementNotificationId(longId, longId),
     buildOfficialUpdateNotificationId(longId, longId),
+    buildNewPostNotificationId(longId, longId),
+    buildNewAnonymousPostNotificationId(longId, longId),
+    buildNewMarketplaceListingNotificationId(longId, longId),
     buildMentionNotificationId(longId, longId),
   ]) {
     assert.match(id, /^[a-zA-Z0-9_-]{1,128}$/);
@@ -354,5 +360,60 @@ test('formatNotificationRelativeTime produces readable human durations', () => {
   assert.equal(
     formatNotificationRelativeTime(now - 26 * 3_600_000, now),
     'Yesterday'
+  );
+});
+
+test('new post, anonymous post, and marketplace listing notifications obey user preferences and enforce anonymous zero-leak guarantees', () => {
+  const newPostsDisabled = { ...DEFAULT_NOTIFICATION_PREFS, new_posts: false };
+  const marketplaceDisabled = { ...DEFAULT_NOTIFICATION_PREFS, marketplace: false };
+
+  assert.equal(
+    isNotificationAllowedByPrefs({ eventType: 'new_post' }, DEFAULT_NOTIFICATION_PREFS),
+    true
+  );
+  assert.equal(
+    isNotificationAllowedByPrefs({ eventType: 'new_post' }, newPostsDisabled),
+    false
+  );
+  assert.equal(
+    isNotificationAllowedByPrefs({ eventType: 'new_anonymous_post' }, newPostsDisabled),
+    false
+  );
+  assert.equal(
+    isNotificationAllowedByPrefs({ eventType: 'new_marketplace_listing' }, marketplaceDisabled),
+    false
+  );
+  assert.equal(
+    isNotificationAllowedByPrefs({ eventType: 'new_marketplace_listing' }, newPostsDisabled),
+    true
+  );
+
+  const safeNewAnon = makeNotification({
+    eventType: 'new_anonymous_post',
+    title: 'New anonymous post in Campus Gist',
+    targetPath: '/?view=anonymous&postId=ap_42',
+  });
+  assert.equal(isAnonymousNotificationLeakFree(safeNewAnon), true);
+
+  const leakyNewAnon = makeNotification({
+    eventType: 'new_anonymous_post',
+    actorUid: 'secret_author_uid',
+  });
+  assert.equal(isAnonymousNotificationLeakFree(leakyNewAnon), false);
+
+  const anonId = buildNewAnonymousPostNotificationId('ap_42', 'recipient_1');
+  assert.equal(anonId.includes('secret_author_uid'), false);
+
+  assert.equal(
+    resolveNotificationDestination(makeNotification({ eventType: 'new_post', targetPath: undefined }))?.route,
+    'for-you'
+  );
+  assert.equal(
+    resolveNotificationDestination(makeNotification({ eventType: 'new_anonymous_post', targetPath: undefined }))?.route,
+    'anonymous'
+  );
+  assert.equal(
+    resolveNotificationDestination(makeNotification({ eventType: 'new_marketplace_listing', targetPath: undefined }))?.route,
+    'marketplace'
   );
 });

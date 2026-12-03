@@ -49,11 +49,13 @@ import {
   syncOwnAnonymousReplyNotifications,
   syncOwnExpiredMarketplaceNotifications,
   unfollowMemberByUsername,
-  updateNotificationPreferences,
-  updatePrivateUserInterests,
   type NotificationPageCursor,
   type UnreadNotificationSummaryItem,
 } from '../services/firestoreFoundation';
+import {
+  updatePublicInterestCategories,
+  updatePublicNotificationPreferences,
+} from '../services/publicProfileUpdate';
 import { syncOwnAnonymousLikesReceivedCount } from '../services/socialPosts';
 import {
   COLLECTION_NAMES,
@@ -967,14 +969,18 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
 
   const updateNotificationPrefsOptimistic = useCallback(
     async (nextPrefs: NotificationPreferences) => {
-      if (!user || isAccountSuspended(profile)) return;
+      if (!user) return;
       const previousPrefs = notificationPrefs;
       const normalized = normalizeNotificationPrefs(nextPrefs);
       setNotificationPrefs(normalized);
       setNotificationError(null);
 
       try {
-        await updateNotificationPreferences(user.uid, normalized, user.email);
+        await updatePublicNotificationPreferences(
+          user.uid,
+          normalized,
+          user.email
+        );
       } catch (err) {
         setNotificationPrefs(previousPrefs);
         const msg = formatFirestoreOrAppError(
@@ -985,18 +991,18 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
         throw new Error(msg, { cause: err });
       }
     },
-    [user, profile, notificationPrefs]
+    [user, notificationPrefs]
   );
 
   const updateInterestCategoriesOptimistic = useCallback(
     async (nextInterests: readonly string[]) => {
-      if (!user || isAccountSuspended(profile)) return;
+      if (!user) return;
       const previousInterests = interestCategories;
       const normalized = normalizeInterestList(nextInterests);
       setInterestCategories(normalized);
 
       try {
-        const saved = await updatePrivateUserInterests(
+        const saved = await updatePublicInterestCategories(
           user.uid,
           normalized,
           user.email
@@ -1011,7 +1017,7 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
         throw new Error(msg, { cause: err });
       }
     },
-    [user, profile, interestCategories]
+    [user, interestCategories]
   );
 
   const clearNotificationError = useCallback(() => {

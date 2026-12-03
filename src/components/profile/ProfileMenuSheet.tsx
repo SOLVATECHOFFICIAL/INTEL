@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { signOutCurrentUser } from '../../services/auth';
-import { updateMemberPrivacySettings } from '../../services/firestoreFoundation';
+import { updatePublicPrivacySettings } from '../../services/publicProfileUpdate';
 import { formatFirestoreOrAppError } from '../../utils/authValidation';
 
 interface ProfileMenuSheetProps {
@@ -32,7 +32,6 @@ export const ProfileMenuSheet: React.FC<ProfileMenuSheetProps> = ({
   uid,
   username,
   showWhatsappPublicly,
-  isSuspended,
   onEditProfile,
   onOpenAccountSettings,
   onSelectSavedTab,
@@ -49,13 +48,13 @@ export const ProfileMenuSheet: React.FC<ProfileMenuSheetProps> = ({
   const [signingOut, setSigningOut] = useState(false);
 
   const handleToggleWhatsappVisibility = async () => {
-    if (privacyBusy || isSuspended) return;
+    if (privacyBusy) return;
     const next = !whatsappVisible;
     setPrivacyBusy(true);
     setPrivacyError(null);
     setPrivacyMessage(null);
     try {
-      await updateMemberPrivacySettings(uid, { showWhatsappPublicly: next });
+      await updatePublicPrivacySettings(uid, { showWhatsappPublicly: next });
       setWhatsappVisible(next);
       await onPrivacyUpdated(next);
       setPrivacyMessage(
@@ -191,7 +190,7 @@ export const ProfileMenuSheet: React.FC<ProfileMenuSheetProps> = ({
                   type="button"
                   role="switch"
                   aria-checked={whatsappVisible}
-                  disabled={privacyBusy || isSuspended}
+                  disabled={privacyBusy}
                   onClick={() => void handleToggleWhatsappVisibility()}
                   className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-60 ${
                     whatsappVisible

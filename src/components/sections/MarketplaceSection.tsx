@@ -26,6 +26,7 @@ import { buildMarketplaceListingShareUrl } from '../../config/site';
 import { useFirebase } from '../../context/firebaseContext';
 import { preloadFriendProfilesFromSearch } from '../../services/backgroundPreloader';
 import { subscribeCacheMutations } from '../../services/cacheInvalidation';
+import { isAuthorUidPubliclySuspendedOrUnavailable } from '../../services/firestoreFoundation';
 import {
   createMarketplaceListingItem,
   createMarketplaceUpdateRecord,
@@ -91,6 +92,7 @@ import {
   reorderArrayItem,
 } from '../../utils/mediaCache';
 import { mergeOrderedRecords } from '../../utils/cacheSync';
+import { sortTimestampedDesc } from '../../utils/noIndexSortFilter';
 import type { GridPhotoItem } from '../../utils/mediaGrid';
 import { ProfileBadgesRow } from '../RoleBadge';
 import { TikTokFollowButton } from '../TikTokFollowButton';
@@ -348,40 +350,76 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
 
         if (isCancelled?.()) return;
 
+        const sellers = await fetchMarketplaceSellersMap([
+          ...pubItems,
+          ...pendingItems,
+        ]).catch(() => new Map<string, PublicProfileProjection>());
+        if (isCancelled?.()) return;
+
+        const safePubItems = sortTimestampedDesc(
+          pubItems.filter((item) => {
+            const seller = sellers.get(item.ownerUID);
+            return Boolean(
+              seller &&
+                seller.accountStatus !== 'suspended' &&
+                !isAuthorUidPubliclySuspendedOrUnavailable(item.ownerUID)
+            );
+          })
+        );
+
+        setSellerMap((prev) => {
+          if (mode === 'initial' || prev.size === 0) return sellers;
+          const next = new Map(prev);
+          sellers.forEach((proj, uid) => next.set(uid, proj));
+          return next;
+        });
+
         setPublicListings((prev) =>
-          mode === 'initial' || prev.length === 0
-            ? pubItems
-            : mergeOrderedRecords({
-                existing: prev,
-                incoming: pubItems,
-                preferIncomingOrder: false,
-                preserveTail: false,
-              })
+          sortTimestampedDesc(
+            mode === 'initial' || prev.length === 0
+              ? safePubItems
+              : mergeOrderedRecords({
+                  existing: prev.filter((item) => {
+                    const seller = sellers.get(item.ownerUID);
+                    return (
+                      !isAuthorUidPubliclySuspendedOrUnavailable(item.ownerUID) &&
+                      seller?.accountStatus !== 'suspended'
+                    );
+                  }),
+                  incoming: safePubItems,
+                  preferIncomingOrder: true,
+                  preserveTail: false,
+                })
+          )
         );
         setMyListings((prev) =>
-          mode === 'initial' || prev.length === 0
-            ? myItems
-            : mergeOrderedRecords({
-                existing: prev,
-                incoming: myItems,
-                preferIncomingOrder: false,
-                preserveTail: false,
-              })
+          sortTimestampedDesc(
+            mode === 'initial' || prev.length === 0
+              ? myItems
+              : mergeOrderedRecords({
+                  existing: prev,
+                  incoming: myItems,
+                  preferIncomingOrder: true,
+                  preserveTail: false,
+                })
+          )
         );
         setPendingListings((prev) =>
-          mode === 'initial' || prev.length === 0
-            ? pendingItems
-            : mergeOrderedRecords({
-                existing: prev,
-                incoming: pendingItems,
-                preferIncomingOrder: false,
-                preserveTail: false,
-              })
+          sortTimestampedDesc(
+            mode === 'initial' || prev.length === 0
+              ? pendingItems
+              : mergeOrderedRecords({
+                  existing: prev,
+                  incoming: pendingItems,
+                  preferIncomingOrder: true,
+                  preserveTail: false,
+                })
+          )
         );
         setErrorMessage(null);
 
         if (!isDataSaverConnection()) {
-          const coverIds = pubItems
+          const coverIds = safePubItems
             .slice(0, 12)
             .map((item) => item.mediaItems?.[0]?.imageId)
             .filter((id): id is string => Boolean(id));
@@ -389,18 +427,6 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
             prefetchMediaImages(coverIds);
           }
         }
-
-        const sellers = await fetchMarketplaceSellersMap([
-          ...pubItems,
-          ...pendingItems,
-        ]).catch(() => new Map<string, PublicProfileProjection>());
-        if (isCancelled?.()) return;
-        setSellerMap((prev) => {
-          if (mode === 'initial' || prev.size === 0) return sellers;
-          const next = new Map(prev);
-          sellers.forEach((proj, uid) => next.set(uid, proj));
-          return next;
-        });
       } catch (error) {
         if (isCancelled?.()) return;
         if (mode === 'initial') {
@@ -622,12 +648,24 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
       ) ?? null
     : null;
 
-  const selectedProduct: MarketplaceListing | null =
+  const rawSelectedProduct: MarketplaceListing | null =
     selectedProductFromLists ??
     (effectiveSelectedListingId &&
     directLookupListing?.targetId === effectiveSelectedListingId
       ? directLookupListing.listing
       : null);
+
+  const selectedProductSeller = rawSelectedProduct
+    ? sellerMap.get(rawSelectedProduct.ownerUID) ?? null
+    : null;
+  const isSelectedProductSuspendedForViewer = Boolean(
+    rawSelectedProduct &&
+      rawSelectedProduct.ownerUID !== viewerUid &&
+      (selectedProductSeller?.accountStatus === 'suspended' ||
+        isAuthorUidPubliclySuspendedOrUnavailable(rawSelectedProduct.ownerUID))
+  );
+  const selectedProduct: MarketplaceListing | null =
+    isSelectedProductSuspendedForViewer ? null : rawSelectedProduct;
 
   const directLookupLoading = Boolean(
     effectiveSelectedListingId &&
@@ -1227,7 +1265,14 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
     }
   };
 
-  const filteredPublic = publicListings.filter((item) => {
+  const filteredPublicBase = publicListings.filter((item) => {
+    const seller = sellerMap.get(item.ownerUID);
+    if (
+      seller?.accountStatus === 'suspended' ||
+      isAuthorUidPubliclySuspendedOrUnavailable(item.ownerUID)
+    ) {
+      return false;
+    }
     if (kindFilter !== 'all' && item.listingKind !== kindFilter) return false;
     if (
       selectedCategory !== 'All Categories' &&
@@ -1243,6 +1288,10 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
     }
     return true;
   });
+
+  const filteredPublic = searchQuery.trim()
+    ? filteredPublicBase
+    : sortTimestampedDesc(filteredPublicBase);
 
   const selectedSeller = selectedProduct
     ? sellerMap.get(selectedProduct.ownerUID) ?? null

@@ -1346,4 +1346,57 @@ test('Every helper function in firestore.rules is reachable from allow rules wit
   assert.deepEqual(unreachable, [], `Unreachable functions in firestore.rules: ${unreachable.join(', ')}`);
 });
 
+test('Suspended accounts can update their own profile/username/avatar/settings while non-owners are blocked from reading suspended profiles, and new post/listing notifications are allowed cleanly', () => {
+  const usersBlock = rulesText.slice(
+    rulesText.indexOf('match /users/{userId}'),
+    rulesText.indexOf('match /privateUserData/{userId}')
+  );
+  assert.match(
+    usersBlock,
+    /allow get:[\s\S]*isOwnerOf\(userId\)[\s\S]*\(!\('accountStatus' in existing\(\)\) \|\| existing\(\)\.accountStatus != 'suspended'\)/
+  );
+  assert.match(
+    usersBlock,
+    /isSignedIn\(\) &&\s*isOwnerOf\(userId\) &&[\s\S]*isValidUserProfileFieldPatch\(incoming\(\), existing\(\)\)/
+  );
+
+  const privBlock = rulesText.slice(
+    rulesText.indexOf('match /privateUserData/{userId}'),
+    rulesText.indexOf('match /anonymousHistory/{postId}')
+  );
+  const privUpdate = privBlock.slice(privBlock.indexOf('allow update:'));
+  assert.match(privUpdate, /isSignedIn\(\)/);
+  assert.doesNotMatch(privUpdate, /isActiveSignedInUser\(\)/);
+
+  const usernamesBlock = rulesText.slice(
+    rulesText.indexOf('match /usernames/{username}'),
+    rulesText.indexOf('match /posts/{postId}')
+  );
+  const usernamesUpdate = usernamesBlock.slice(
+    usernamesBlock.indexOf('allow update:'),
+    usernamesBlock.indexOf('allow delete:')
+  );
+  assert.match(usernamesUpdate, /isSignedIn\(\)/);
+  assert.doesNotMatch(usernamesUpdate, /isActiveSignedInUser\(\)/);
+
+  const mediaBlock = rulesText.slice(
+    rulesText.indexOf('match /mediaImages/{imageId}'),
+    rulesText.indexOf('match /savedPosts/{savedId}')
+  );
+  assert.match(
+    mediaBlock,
+    /isSignedIn\(\) &&\s*isValidMediaImage\(incoming\(\), imageId\) &&[\s\S]*incoming\(\)\.targetCollection in \['users_avatar', 'users_cover'\] &&\s*incoming\(\)\.targetId == request\.auth\.uid/
+  );
+
+  const notifBlock = rulesText.slice(
+    rulesText.indexOf('match /notifications/{notificationId}'),
+    rulesText.indexOf('match /polls/{pollId}')
+  );
+  assert.match(notifBlock, /'new_post', 'new_marketplace_listing'/);
+  assert.match(
+    notifBlock,
+    /incoming\(\)\.eventType == 'new_anonymous_post' &&[\s\S]*!\('actorUid' in incoming\(\)\) &&[\s\S]*!\('actorUsername' in incoming\(\)\)/
+  );
+});
+
 

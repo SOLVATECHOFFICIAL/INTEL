@@ -19,6 +19,7 @@ export type NotificationCategoryFilter =
   | 'announcements';
 
 export type NotificationPrefKey =
+  | 'new_posts'
   | 'likes'
   | 'comments'
   | 'replies'
@@ -33,6 +34,7 @@ export type NotificationPrefKey =
 export type NotificationPreferences = Record<NotificationPrefKey, boolean>;
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
+  new_posts: true,
   likes: true,
   comments: true,
   replies: true,
@@ -53,6 +55,11 @@ export interface NotificationPreferenceOption {
 
 export const NOTIFICATION_PREFERENCE_OPTIONS: readonly NotificationPreferenceOption[] =
   [
+    {
+      key: 'new_posts',
+      label: 'New Campus & Anonymous Posts',
+      description: 'Notify when someone publishes a new campus feed post or anonymous post.',
+    },
     {
       key: 'likes',
       label: 'Post & Comment Likes',
@@ -88,7 +95,7 @@ export const NOTIFICATION_PREFERENCE_OPTIONS: readonly NotificationPreferenceOpt
       key: 'marketplace',
       label: 'Marketplace Activity',
       description:
-        'Notify about listing approvals, rejections, expiry reminders, and buyer questions.',
+        'Notify about new marketplace listings, listing approvals, rejections, expiry reminders, and buyer questions.',
     },
     {
       key: 'events',
@@ -161,6 +168,9 @@ export function mapEventTypeToPrefKey(
   eventType: NotificationEventType
 ): NotificationPrefKey | null {
   switch (eventType) {
+    case 'new_post':
+    case 'new_anonymous_post':
+      return 'new_posts';
     case 'reaction':
       return 'likes';
     case 'comment':
@@ -174,6 +184,7 @@ export function mapEventTypeToPrefKey(
       return 'anonymous_replies';
     case 'follow':
       return 'followers';
+    case 'new_marketplace_listing':
     case 'marketplace_approved':
     case 'marketplace_rejected':
     case 'marketplace_expired':
@@ -218,10 +229,13 @@ export function getNotificationCategoryGroup(
       return 'interactions';
     case 'follow':
       return 'followers';
+    case 'new_marketplace_listing':
     case 'marketplace_approved':
     case 'marketplace_rejected':
     case 'marketplace_expired':
       return 'marketplace';
+    case 'new_post':
+    case 'new_anonymous_post':
     case 'new_event':
     case 'new_opportunity':
       return 'campus_updates';
@@ -238,6 +252,12 @@ export function getNotificationTypeLabel(
   eventType: NotificationEventType
 ): string {
   switch (eventType) {
+    case 'new_post':
+      return 'New Post';
+    case 'new_anonymous_post':
+      return 'New Anonymous Post';
+    case 'new_marketplace_listing':
+      return 'New Listing';
     case 'reaction':
       return 'Like';
     case 'comment':
@@ -426,6 +446,27 @@ export function buildOfficialUpdateNotificationId(
   return `upd_${sanitizeIdPart(updateId, 48)}_${sanitizeIdPart(recipientUid, 48)}`;
 }
 
+export function buildNewPostNotificationId(
+  postId: string,
+  recipientUid: string
+): string {
+  return `np_${sanitizeIdPart(postId, 48)}_${sanitizeIdPart(recipientUid, 48)}`;
+}
+
+export function buildNewAnonymousPostNotificationId(
+  postId: string,
+  recipientUid: string
+): string {
+  return `na_${sanitizeIdPart(postId, 48)}_${sanitizeIdPart(recipientUid, 48)}`;
+}
+
+export function buildNewMarketplaceListingNotificationId(
+  listingId: string,
+  recipientUid: string
+): string {
+  return `nm_${sanitizeIdPart(listingId, 48)}_${sanitizeIdPart(recipientUid, 48)}`;
+}
+
 export function shouldEmitActivityNotification(input: {
   actorUid?: string | null;
   recipientUid?: string | null;
@@ -442,7 +483,8 @@ export function isAnonymousNotificationLeakFree(
 ): boolean {
   if (
     item.eventType !== 'anonymous_reply' &&
-    item.eventType !== 'anonymous_reaction'
+    item.eventType !== 'anonymous_reaction' &&
+    item.eventType !== 'new_anonymous_post'
   ) {
     return true;
   }
@@ -717,6 +759,12 @@ export function resolveNotificationDestination(
   }
 
   switch (item.eventType) {
+    case 'new_post':
+      return { route: 'for-you', options: {} };
+    case 'new_anonymous_post':
+      return { route: 'anonymous', options: {} };
+    case 'new_marketplace_listing':
+      return { route: 'marketplace', options: {} };
     case 'new_event':
       return { route: 'upcoming-events', options: {} };
     case 'new_opportunity':

@@ -59,7 +59,11 @@ import {
   sortTimestampedDesc,
 } from '../utils/noIndexSortFilter';
 import { registerSearchCacheInvalidator } from './cacheInvalidation';
-import { fetchPublicProfileProjectionsByUids } from './firestoreFoundation';
+import {
+  fetchPublicProfileProjectionsByUids,
+  filterCommunityPostsByAccessibleAuthors,
+  isAuthorUidPubliclySuspendedOrUnavailable,
+} from './firestoreFoundation';
 import { fetchMarketplaceSellersMap } from './governance';
 import {
   purgePersistentContentByPrefix,
@@ -652,10 +656,13 @@ async function fetchPostsBatch(
   const rawPosts = sortTimestampedDesc(pool.items);
   const authorMap = await hydrateAuthorsByUids(rawPosts.map((p) => p.ownerUID));
 
-  const searchable: SearchableCommunityPostItem[] = rawPosts.map((post) => ({
-    post,
-    author: authorMap.get(post.ownerUID) ?? null,
-  }));
+  const searchable: SearchableCommunityPostItem[] =
+    filterCommunityPostsByAccessibleAuthors(
+      rawPosts.map((post) => ({
+        post,
+        author: authorMap.get(post.ownerUID) ?? null,
+      }))
+    );
 
   const matched = filterCommunityPosts(searchable, rawQuery);
   const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
@@ -748,14 +755,18 @@ async function fetchMarketplaceBatch(
     maxDocs: 2400,
   });
   const listings = sortTimestampedDesc(pool.items);
-  const matched = filterMarketplaceListings(listings, rawQuery);
-  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
+  const matchedRaw = filterMarketplaceListings(listings, rawQuery);
   const sellers =
-    page.items.length > 0
-      ? await fetchMarketplaceSellersMap(page.items).catch(
+    matchedRaw.length > 0
+      ? await fetchMarketplaceSellersMap(matchedRaw).catch(
           () => new Map<string, PublicProfileProjection>()
         )
       : new Map<string, PublicProfileProjection>();
+  const matched = matchedRaw.filter((item) => {
+    const seller = sellers.get(item.ownerUID);
+    return Boolean(seller && seller.accountStatus !== 'suspended');
+  });
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
 
   return {
     slice: {
@@ -1188,14 +1199,20 @@ export async function fetchSearchSuggestionSeed(): Promise<SearchSuggestionSeed>
         }),
       ]);
 
+    const suspendedUserUids = new Set<string>();
+    const activeUserUids = new Set<string>();
     const members: PublicProfileProjection[] = [];
     if (usersResult.status === 'fulfilled') {
       for (const profile of usersResult.value.items) {
+        if (profile.accountStatus === 'suspended') {
+          suspendedUserUids.add(profile.uid);
+          continue;
+        }
+        activeUserUids.add(profile.uid);
         const proj = cacheDiscoveredUserProfile(profile);
-        if (proj) {
+        if (proj && members.length < 80) {
           members.push(proj);
         }
-        if (members.length >= 80) break;
       }
     }
 
@@ -1215,8 +1232,16 @@ export async function fetchSearchSuggestionSeed(): Promise<SearchSuggestionSeed>
     };
 
     if (postsResult.status === 'fulfilled') {
-      for (const p of sortTimestampedDesc(postsResult.value.items).slice(0, 15)) {
+      for (const p of sortTimestampedDesc(postsResult.value.items)) {
+        if (
+          suspendedUserUids.has(p.ownerUID) ||
+          isAuthorUidPubliclySuspendedOrUnavailable(p.ownerUID) ||
+          (!activeUserUids.has(p.ownerUID) && p.authorRole !== 'supreme_admin')
+        ) {
+          continue;
+        }
         addTerm(p.title, `Post · ${p.category}`, 'posts');
+        if (dynamicTerms.length >= 15) break;
       }
     }
     if (eventsResult.status === 'fulfilled') {
@@ -1236,9 +1261,17 @@ export async function fetchSearchSuggestionSeed(): Promise<SearchSuggestionSeed>
       }
     }
     if (mktResult.status === 'fulfilled') {
-      for (const m of sortTimestampedDesc(mktResult.value.items).slice(0, 12)) {
-        if (m.approvalStatus === 'approved') {
+      let mktAdded = 0;
+      for (const m of sortTimestampedDesc(mktResult.value.items)) {
+        if (
+          m.approvalStatus === 'approved' &&
+          activeUserUids.has(m.ownerUID) &&
+          !suspendedUserUids.has(m.ownerUID) &&
+          !isAuthorUidPubliclySuspendedOrUnavailable(m.ownerUID)
+        ) {
           addTerm(m.title, `Marketplace · ${m.category}`, 'marketplace');
+          mktAdded += 1;
+          if (mktAdded >= 12) break;
         }
       }
     }

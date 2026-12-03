@@ -207,6 +207,28 @@ test('/api/push/broadcast validates method, eventType whitelist, title requireme
   } finally {
     if (savedSa !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_JSON = savedSa;
   }
+  for (const evt of ['new_post', 'new_anonymous_post', 'new_marketplace_listing'] as const) {
+    const newEvtSkipMock = createMockRes();
+    try {
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      await broadcastHandler(
+        {
+          method: 'POST',
+          headers: {},
+          body: {
+            eventType: evt,
+            title: `Broadcast test for ${evt}`,
+            targetPath: evt === 'new_marketplace_listing' ? '/?view=marketplace' : '/?view=for-you',
+          },
+        } as VercelLikeRequest,
+        newEvtSkipMock.res
+      );
+      assert.equal(newEvtSkipMock.getStatus(), 200);
+      assert.equal(newEvtSkipMock.getBody().skipped, true);
+    } finally {
+      if (savedSa !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_JSON = savedSa;
+    }
+  }
 });
 
 test('pushSanitizer defaults VAPID subject to lasuedintel@gmail.com, supports mention & official_update prefs, and constrains origin URLs', () => {
@@ -614,6 +636,24 @@ test('/api/push/anonymous validates method, action & IDs, safely skips unconfigu
   assert.equal(sanitizedLike.isAnonymous, true);
   assert.equal(sanitizedLike.title, 'New like in The Unfiltered');
   assert.equal(sanitizedLike.targetPath, '/?view=anonymous&postId=ap1');
+
+  assert.equal(isNotificationAllowedByRawPrefs('new_post', { new_posts: false }), false);
+  assert.equal(isNotificationAllowedByRawPrefs('new_post', { new_posts: true }), true);
+  assert.equal(isNotificationAllowedByRawPrefs('new_anonymous_post', { new_posts: false }), false);
+  assert.equal(isNotificationAllowedByRawPrefs('new_marketplace_listing', { marketplace: false }), false);
+  assert.equal(isNotificationAllowedByRawPrefs('new_marketplace_listing', { marketplaceUpdates: false }), false);
+
+  const sanitizedNewAnon = sanitizePushPayloadForClient({
+    notificationId: 'na_ap1_u2',
+    eventType: 'new_anonymous_post',
+    title: 'New anonymous post in Campus Gist',
+    body: 'Something happened near the main gate.',
+    targetPath: '/?view=anonymous&postId=ap1',
+    unreadCount: 1,
+    allowedOrigin: 'https://lasuedintel.com.ng',
+  });
+  assert.equal(sanitizedNewAnon.isAnonymous, true);
+  assert.equal(sanitizedNewAnon.targetPath, '/?view=anonymous&postId=ap1');
 });
 
 

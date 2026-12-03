@@ -41,10 +41,12 @@ import {
 } from '../../services/firestoreFoundation';
 import {
   prefetchMediaImagesPriority,
-  removeProfileMediaImage,
-  saveProfileMediaImage,
   type UploadProgressState,
 } from '../../services/mediaStorage';
+import {
+  removePublicProfileMedia,
+  savePublicProfileMedia,
+} from '../../services/publicProfileUpdate';
 import { useActiveBackgroundRefresh } from '../../hooks/useActiveBackgroundRefresh';
 import { useLiveUserPresence } from '../../hooks/useLiveUserPresence';
 import {
@@ -1130,7 +1132,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   ) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || coverBusy || isSuspended || !user) return;
+    if (!file || coverBusy || !user) return;
     setCoverBusy(true);
     setActionError(null);
     setCoverProgress(null);
@@ -1148,11 +1150,11 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   };
 
   const handleSaveCoverDirect = async () => {
-    if (!pendingCover || !user || coverBusy || isSuspended) return;
+    if (!pendingCover || !user || coverBusy) return;
     setCoverBusy(true);
     setActionError(null);
     try {
-      await saveProfileMediaImage({
+      await savePublicProfileMedia({
         uid: user.uid,
         username: viewerProfile?.username,
         slot: 'cover',
@@ -1176,7 +1178,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   };
 
   const handleRemoveCoverDirect = async () => {
-    if (!user || coverBusy || isSuspended) return;
+    if (!user || coverBusy) return;
     if (pendingCover) {
       setPendingCover(null);
       return;
@@ -1184,7 +1186,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
     setCoverBusy(true);
     setActionError(null);
     try {
-      await removeProfileMediaImage({
+      await removePublicProfileMedia({
         uid: user.uid,
         username: viewerProfile?.username,
         slot: 'cover',
@@ -1208,7 +1210,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   ) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || avatarBusy || isSuspended || !user) return;
+    if (!file || avatarBusy || !user) return;
     setAvatarBusy(true);
     setActionError(null);
     setAvatarProgress(null);
@@ -1226,11 +1228,11 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
   };
 
   const handleSaveAvatarDirect = async () => {
-    if (!pendingAvatar || !user || avatarBusy || isSuspended) return;
+    if (!pendingAvatar || !user || avatarBusy) return;
     setAvatarBusy(true);
     setActionError(null);
     try {
-      await saveProfileMediaImage({
+      await savePublicProfileMedia({
         uid: user.uid,
         username: viewerProfile?.username,
         slot: 'avatar',
@@ -1720,7 +1722,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
           />
 
           {/* Owner-Only Cover Controls */}
-          {bundle.isOwnProfile && !isSuspended && (
+          {bundle.isOwnProfile && (
             <>
               <input
                 ref={coverInputRef}
@@ -1857,7 +1859,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
                 )}
               </div>
 
-              {bundle.isOwnProfile && !isSuspended && (
+              {bundle.isOwnProfile && (
                 <>
                   <input
                     ref={avatarInputRef}
@@ -1892,7 +1894,7 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
                   aria-label="Online"
                   title="Online"
                   className={`pointer-events-none absolute right-1 ${
-                    bundle.isOwnProfile && !isSuspended ? 'top-1' : 'bottom-1'
+                    bundle.isOwnProfile ? 'top-1' : 'bottom-1'
                   } z-10 h-4 w-4 rounded-full bg-emerald-500 ring-2 ring-white shadow-xs sm:h-5 sm:w-5 dark:ring-slate-900`}
                 />
               )}
@@ -1905,7 +1907,6 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
                 <>
                   <button
                     type="button"
-                    disabled={isSuspended}
                     onClick={() => setEditProfileOpen(true)}
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#0B1A2E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132844] disabled:opacity-60 sm:text-sm dark:bg-[#1E88E5] dark:hover:bg-[#1565C0]"
                   >

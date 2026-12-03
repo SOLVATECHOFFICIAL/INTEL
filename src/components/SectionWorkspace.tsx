@@ -47,6 +47,7 @@ import {
   reuseSetIfUnchanged,
 } from '../utils/cacheSync';
 import { isDataSaverConnection } from '../utils/mediaCache';
+import { sortTimestampedDesc } from '../utils/noIndexSortFilter';
 import { getSectionById } from '../utils/sectionState';
 import { ContextualSearchBar } from './ContextualSearchBar';
 import { GuestPromptCard } from './auth/GuestPromptCard';
@@ -287,14 +288,16 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
         hydratedAnonViewerKeyRef.current === expectedViewerKey;
 
       setAnonymousPosts((prev) =>
-        mode === 'background' && prev.length > 0
-          ? mergeOrderedRecords({
-              existing: prev,
-              incoming: page.items,
-              preferIncomingOrder: false,
-              preserveTail: true,
-            })
-          : page.items
+        sortTimestampedDesc(
+          mode === 'background' && prev.length > 0
+            ? mergeOrderedRecords({
+                existing: prev,
+                incoming: page.items,
+                preferIncomingOrder: true,
+                preserveTail: true,
+              })
+            : page.items
+        )
       );
       setAnonCursor((prevCursor) =>
         mode === 'background' &&
@@ -558,7 +561,7 @@ export const SectionWorkspace: React.FC<SectionWorkspaceProps> = ({
       setAnonymousPosts((prev) => {
         const seen = new Set(prev.map((item) => item.id));
         const extra = page.items.filter((item) => !seen.has(item.id));
-        return [...prev, ...extra];
+        return sortTimestampedDesc([...prev, ...extra]);
       });
       setAnonCursor(page.nextCursor);
       setHasMoreAnon(page.hasMore);

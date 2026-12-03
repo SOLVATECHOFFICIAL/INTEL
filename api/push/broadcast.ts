@@ -21,6 +21,14 @@ const ALLOWED_BROADCAST_EVENTS = new Set([
   'new_opportunity',
   'announcement',
   'official_update',
+  'new_post',
+  'new_anonymous_post',
+  'new_marketplace_listing',
+]);
+
+const COMMUNITY_POST_BROADCAST_EVENTS = new Set([
+  'new_post',
+  'new_marketplace_listing',
 ]);
 
 export default async function handler(
@@ -66,9 +74,23 @@ export default async function handler(
     return;
   }
   if (caller.kind === 'user') {
-    if (caller.isSuspended || caller.role !== 'supreme_admin') {
+    if (caller.isSuspended) {
       sendJson(res, 403, {
-        error: 'Only Supreme Admin accounts can broadcast push alerts.',
+        error: 'Suspended accounts cannot broadcast push alerts.',
+      });
+      return;
+    }
+    const isAllowedRoleForEvent =
+      eventType === 'new_anonymous_post' ||
+      (COMMUNITY_POST_BROADCAST_EVENTS.has(eventType)
+        ? caller.role === 'supreme_admin' ||
+          caller.role === 'moderator' ||
+          caller.role === 'verified'
+        : caller.role === 'supreme_admin');
+
+    if (!isAllowedRoleForEvent) {
+      sendJson(res, 403, {
+        error: 'You do not have permission to broadcast this push alert.',
       });
       return;
     }
@@ -138,6 +160,14 @@ export default async function handler(
             ? data.uid
             : docSnap.ref.parent.parent?.id ?? '';
         if (!isValidFirestoreId(uid)) continue;
+        if (
+          caller.kind === 'user' &&
+          uid === caller.uid &&
+          (eventType === 'new_anonymous_post' ||
+            COMMUNITY_POST_BROADCAST_EVENTS.has(eventType))
+        ) {
+          continue;
+        }
         if (allowedSet && !allowedSet.has(uid)) continue;
 
         const list = subsByUid.get(uid) ?? [];
@@ -157,6 +187,14 @@ export default async function handler(
     // Fallback if collectionGroup query is unavailable: deliver directly per recipient
     if (requestedUids && requestedUids.length > 0) {
       for (const uid of requestedUids.slice(0, 2500)) {
+        if (
+          caller.kind === 'user' &&
+          uid === caller.uid &&
+          (eventType === 'new_anonymous_post' ||
+            COMMUNITY_POST_BROADCAST_EVENTS.has(eventType))
+        ) {
+          continue;
+        }
         subsByUid.set(uid, []);
       }
     } else {
@@ -168,6 +206,14 @@ export default async function handler(
           .limit(2000)
           .get();
         for (const userDoc of activeSnap.docs) {
+          if (
+            caller.kind === 'user' &&
+            userDoc.id === caller.uid &&
+            (eventType === 'new_anonymous_post' ||
+              COMMUNITY_POST_BROADCAST_EVENTS.has(eventType))
+          ) {
+            continue;
+          }
           if (isValidFirestoreId(userDoc.id)) {
             subsByUid.set(userDoc.id, []);
           }

@@ -7,11 +7,11 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { type UploadProgressState } from '../../services/mediaStorage';
 import {
-  removeProfileMediaImage,
-  saveProfileMediaImage,
-  type UploadProgressState,
-} from '../../services/mediaStorage';
+  removePublicProfileMedia,
+  savePublicProfileMedia,
+} from '../../services/publicProfileUpdate';
 import { formatFirestoreOrAppError } from '../../utils/authValidation';
 import {
   ALL_IMAGE_FILE_ACCEPT,
@@ -52,7 +52,6 @@ export const ProfileMediaUploaders = React.forwardRef<
       currentPhotoUrl,
       currentCoverImageId,
       currentCoverUrl,
-      isSuspended,
       onUpdated,
       onStatus,
       onError,
@@ -83,7 +82,7 @@ export const ProfileMediaUploaders = React.forwardRef<
   ) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || avatarBusy || isSuspended) return;
+    if (!file || avatarBusy) return;
 
     setLocalError(null);
     setAvatarBusy(true);
@@ -103,10 +102,10 @@ export const ProfileMediaUploaders = React.forwardRef<
   };
 
   const handleSaveAvatar = async () => {
-    if (!pendingAvatar || avatarBusy || isSuspended) return;
+    if (!pendingAvatar || avatarBusy) return;
     setAvatarBusy(true);
     try {
-      await saveProfileMediaImage({
+      await savePublicProfileMedia({
         uid,
         username,
         slot: 'avatar',
@@ -132,7 +131,7 @@ export const ProfileMediaUploaders = React.forwardRef<
   };
 
   const handleRemoveAvatar = async () => {
-    if (avatarBusy || isSuspended) return;
+    if (avatarBusy) return;
     if (pendingAvatar) {
       setPendingAvatar(null);
       return;
@@ -142,7 +141,7 @@ export const ProfileMediaUploaders = React.forwardRef<
     setAvatarBusy(true);
     setAvatarProgress({ percent: 50, label: 'Removing profile picture...' });
     try {
-      await removeProfileMediaImage({
+      await removePublicProfileMedia({
         uid,
         username,
         slot: 'avatar',
@@ -169,7 +168,7 @@ export const ProfileMediaUploaders = React.forwardRef<
   ) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || coverBusy || isSuspended) return;
+    if (!file || coverBusy) return;
 
     setLocalError(null);
     setCoverBusy(true);
@@ -189,10 +188,10 @@ export const ProfileMediaUploaders = React.forwardRef<
   };
 
   const handleSaveCover = async () => {
-    if (!pendingCover || coverBusy || isSuspended) return;
+    if (!pendingCover || coverBusy) return;
     setCoverBusy(true);
     try {
-      await saveProfileMediaImage({
+      await savePublicProfileMedia({
         uid,
         username,
         slot: 'cover',
@@ -218,7 +217,7 @@ export const ProfileMediaUploaders = React.forwardRef<
   };
 
   const handleRemoveCover = async () => {
-    if (coverBusy || isSuspended) return;
+    if (coverBusy) return;
     if (pendingCover) {
       setPendingCover(null);
       return;
@@ -228,7 +227,7 @@ export const ProfileMediaUploaders = React.forwardRef<
     setCoverBusy(true);
     setCoverProgress({ percent: 50, label: 'Removing cover photo...' });
     try {
-      await removeProfileMediaImage({
+      await removePublicProfileMedia({
         uid,
         username,
         slot: 'cover',
@@ -255,12 +254,11 @@ export const ProfileMediaUploaders = React.forwardRef<
     () => ({
       hasPendingMedia: () => Boolean(pendingAvatar || pendingCover),
       flushPendingMedia: async () => {
-        if (isSuspended) return false;
         let savedAny = false;
         if (pendingCover && !coverBusy) {
           setCoverBusy(true);
           try {
-            await saveProfileMediaImage({
+            await savePublicProfileMedia({
               uid,
               username,
               slot: 'cover',
@@ -287,7 +285,7 @@ export const ProfileMediaUploaders = React.forwardRef<
         if (pendingAvatar && !avatarBusy) {
           setAvatarBusy(true);
           try {
-            await saveProfileMediaImage({
+            await savePublicProfileMedia({
               uid,
               username,
               slot: 'avatar',
@@ -322,7 +320,6 @@ export const ProfileMediaUploaders = React.forwardRef<
       coverBusy,
       currentCoverImageId,
       currentPhotoImageId,
-      isSuspended,
       onError,
       onUpdated,
       pendingAvatar,
@@ -381,7 +378,7 @@ export const ProfileMediaUploaders = React.forwardRef<
           {/* Centered + button on placeholder (or accessible overlay trigger) */}
           <button
             type="button"
-            disabled={coverBusy || isSuspended}
+            disabled={coverBusy}
             onClick={() => coverInputRef.current?.click()}
             aria-label={
               pendingCover || hasSavedCover
@@ -412,7 +409,7 @@ export const ProfileMediaUploaders = React.forwardRef<
             ref={coverInputRef}
             type="file"
             accept={ALL_IMAGE_FILE_ACCEPT}
-            disabled={coverBusy || isSuspended}
+            disabled={coverBusy}
             onChange={handleSelectCover}
             className="hidden"
             data-testid="cover-file-input"
@@ -437,7 +434,7 @@ export const ProfileMediaUploaders = React.forwardRef<
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={coverBusy || isSuspended}
+            disabled={coverBusy}
             onClick={() => coverInputRef.current?.click()}
             className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0B1A2E] hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
@@ -448,7 +445,7 @@ export const ProfileMediaUploaders = React.forwardRef<
           {pendingCover && (
             <button
               type="button"
-              disabled={coverBusy || isSuspended}
+              disabled={coverBusy}
               onClick={() => void handleSaveCover()}
               className="lasued-action-gradient inline-flex min-h-[42px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white shadow-xs transition-opacity hover:opacity-95 disabled:opacity-60"
             >
@@ -464,7 +461,7 @@ export const ProfileMediaUploaders = React.forwardRef<
           {(pendingCover || hasSavedCover) && (
             <button
               type="button"
-              disabled={coverBusy || isSuspended}
+              disabled={coverBusy}
               onClick={() => void handleRemoveCover()}
               className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-800/60 dark:bg-slate-800 dark:text-red-400 dark:hover:bg-red-950/40"
             >
@@ -493,7 +490,7 @@ export const ProfileMediaUploaders = React.forwardRef<
 
             <button
               type="button"
-              disabled={avatarBusy || isSuspended}
+              disabled={avatarBusy}
               onClick={() => avatarInputRef.current?.click()}
               aria-label={
                 pendingAvatar || hasSavedAvatar
@@ -522,7 +519,7 @@ export const ProfileMediaUploaders = React.forwardRef<
               ref={avatarInputRef}
               type="file"
               accept={ALL_IMAGE_FILE_ACCEPT}
-              disabled={avatarBusy || isSuspended}
+              disabled={avatarBusy}
               onChange={handleSelectAvatar}
               className="hidden"
               data-testid="avatar-file-input"
@@ -559,7 +556,7 @@ export const ProfileMediaUploaders = React.forwardRef<
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={avatarBusy || isSuspended}
+                disabled={avatarBusy}
                 onClick={() => avatarInputRef.current?.click()}
                 className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0B1A2E] hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >
@@ -572,7 +569,7 @@ export const ProfileMediaUploaders = React.forwardRef<
               {pendingAvatar && (
                 <button
                   type="button"
-                  disabled={avatarBusy || isSuspended}
+                  disabled={avatarBusy}
                   onClick={() => void handleSaveAvatar()}
                   className="lasued-action-gradient inline-flex min-h-[42px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white shadow-xs transition-opacity hover:opacity-95 disabled:opacity-60"
                 >
@@ -591,7 +588,7 @@ export const ProfileMediaUploaders = React.forwardRef<
               {(pendingAvatar || hasSavedAvatar) && (
                 <button
                   type="button"
-                  disabled={avatarBusy || isSuspended}
+                  disabled={avatarBusy}
                   onClick={() => void handleRemoveAvatar()}
                   className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-800/60 dark:bg-slate-800 dark:text-red-400 dark:hover:bg-red-950/40"
                 >

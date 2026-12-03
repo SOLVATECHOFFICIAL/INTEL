@@ -108,7 +108,6 @@ import {
 } from '../utils/contextualSearch';
 import {
   normalizeInterestList,
-  rankForYouCommunityPosts,
   sortLatestCommunityPosts,
   type ForYouRankingOptions,
 } from '../utils/feedRanking';
@@ -196,14 +195,7 @@ function sortByCreatedAtDesc<T extends { createdAt: unknown }>(items: T[]): T[] 
 }
 
 function sortCommunityPosts(items: CommunityPost[]): CommunityPost[] {
-  return [...items].sort((a, b) => {
-    if (a.isPinned !== b.isPinned) {
-      return a.isPinned ? -1 : 1;
-    }
-    const aMs = extractTimestampMs(a.createdAt) ?? 0;
-    const bMs = extractTimestampMs(b.createdAt) ?? 0;
-    return bMs - aMs;
-  });
+  return sortByCreatedAtDesc(items);
 }
 
 export function getUsernameReservationOwnerUid(
@@ -614,8 +606,16 @@ export function subscribeMemberPresenceSnapshot(
             isSelfDoc: auth.currentUser?.uid === targetUid,
           });
           if (!isProfileAccessibleByDirectInteraction(profileDoc, auth.currentUser?.uid ?? null)) {
+            if (profileDoc.accountStatus === 'suspended') {
+              suspendedOrUnavailableAuthorCache.set(profileDoc.uid, Date.now());
+            }
             onPresenceUpdate(null);
             return;
+          }
+          if (profileDoc.accountStatus === 'suspended') {
+            suspendedOrUnavailableAuthorCache.set(profileDoc.uid, Date.now());
+          } else {
+            suspendedOrUnavailableAuthorCache.delete(profileDoc.uid);
           }
           const projection = toPublicProfileProjection(profileDoc);
           if (isProfileAccessibleByDirectInteraction(profileDoc)) {
@@ -795,7 +795,15 @@ export async function fetchFreshMemberPresenceSnapshot(
         auth.currentUser?.uid ?? null
       )
     ) {
+      if (profileDoc.accountStatus === 'suspended') {
+        suspendedOrUnavailableAuthorCache.set(profileDoc.uid, Date.now());
+      }
       return null;
+    }
+    if (profileDoc.accountStatus === 'suspended') {
+      suspendedOrUnavailableAuthorCache.set(profileDoc.uid, Date.now());
+    } else {
+      suspendedOrUnavailableAuthorCache.delete(profileDoc.uid);
     }
     const projection = toPublicProfileProjection(profileDoc);
     if (isProfileAccessibleByDirectInteraction(profileDoc)) {
@@ -1701,10 +1709,48 @@ const publicProjectionCache = new BoundedLruMap<
   string,
   { projection: PublicProfileProjection | null; fetchedAt: number }
 >(250);
+const suspendedOrUnavailableAuthorCache = new BoundedLruMap<string, number>(500);
 const privateUserDataCache = new Map<
   string,
   { data: PrivateUserData | null; fetchedAt: number }
 >();
+
+export function isAuthorUidPubliclySuspendedOrUnavailable(uid: string): boolean {
+  if (!uid) return true;
+  const cachedUnavailableAt = suspendedOrUnavailableAuthorCache.get(uid);
+  if (
+    cachedUnavailableAt &&
+    Date.now() - cachedUnavailableAt <= PUBLIC_PROJECTION_TTL_MS
+  ) {
+    return true;
+  }
+  const cachedProjection = publicProjectionCache.get(uid);
+  if (
+    cachedProjection &&
+    Date.now() - cachedProjection.fetchedAt <= PUBLIC_PROJECTION_TTL_MS &&
+    cachedProjection.projection?.accountStatus === 'suspended'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function filterCommunityPostsByAccessibleAuthors<
+  T extends { post: CommunityPost; author: PublicProfileProjection | null },
+>(entries: readonly T[], viewerUid?: string | null): T[] {
+  return entries.filter((entry) => {
+    if (entry.author) {
+      return entry.author.accountStatus !== 'suspended';
+    }
+    if (viewerUid && entry.post.ownerUID === viewerUid) {
+      return true;
+    }
+    return (
+      entry.post.authorRole === 'supreme_admin' &&
+      !isAuthorUidPubliclySuspendedOrUnavailable(entry.post.ownerUID)
+    );
+  });
+}
 
 export function getCachedPublicProfileProjection(
   uid: string
@@ -1720,9 +1766,11 @@ registerFoundationProjectionInvalidator({
   invalidateUid: (uid) => {
     if (uid) {
       publicProjectionCache.delete(uid);
+      suspendedOrUnavailableAuthorCache.delete(uid);
       privateUserDataCache.delete(uid);
     } else {
       publicProjectionCache.clear();
+      suspendedOrUnavailableAuthorCache.clear();
       privateUserDataCache.clear();
     }
   },
@@ -1976,10 +2024,12 @@ export async function fetchLikedOrdinaryPostsByUid(
     posts.map((post) => post.ownerUID)
   );
 
-  return posts.map((post) => ({
-    post,
-    author: authorMap.get(post.ownerUID) ?? null,
-  }));
+  return filterCommunityPostsByAccessibleAuthors(
+    posts.map((post) => ({
+      post,
+      author: authorMap.get(post.ownerUID) ?? null,
+    }))
+  );
 }
 
 export async function followMemberByUsername(
@@ -2213,9 +2263,13 @@ export async function fetchPublicProfileProjectionsByUids(
   const missingUids: string[] = [];
 
   for (const uid of uniqueUids) {
+    const unavailableAt = suspendedOrUnavailableAuthorCache.get(uid);
+    if (unavailableAt && now - unavailableAt <= PUBLIC_PROJECTION_TTL_MS) {
+      continue;
+    }
     const cached = publicProjectionCache.get(uid);
     if (cached && now - cached.fetchedAt <= PUBLIC_PROJECTION_TTL_MS) {
-      if (cached.projection) {
+      if (cached.projection && cached.projection.accountStatus !== 'suspended') {
         result.set(uid, cached.projection);
       }
     } else {
@@ -2233,32 +2287,55 @@ export async function fetchPublicProfileProjectionsByUids(
     const settled = await Promise.allSettled(
       chunk.map((uid) =>
         foundationSingleFlight.run(`proj:${uid}`, async () => {
-          const snap = await withOperationTimeout(
-            getDoc(doc(db, COLLECTION_NAMES.users, uid)),
-            4_500,
-            'Timed out loading author projection.'
-          );
-          if (!snap.exists()) {
+          try {
+            const snap = await withOperationTimeout(
+              getDoc(doc(db, COLLECTION_NAMES.users, uid)),
+              4_500,
+              'Timed out loading author projection.'
+            );
+            if (!snap.exists()) {
+              suspendedOrUnavailableAuthorCache.set(uid, Date.now());
+              publicProjectionCache.set(uid, {
+                projection: null,
+                fetchedAt: Date.now(),
+              });
+              return null;
+            }
+            const profile = snap.data() as PublicUserProfile;
+            if (profile.accountStatus === 'suspended') {
+              suspendedOrUnavailableAuthorCache.set(uid, Date.now());
+              publicProjectionCache.set(uid, {
+                projection: null,
+                fetchedAt: Date.now(),
+              });
+              return null;
+            }
+            if (!isProfileAccessibleByDirectInteraction(profile)) {
+              suspendedOrUnavailableAuthorCache.delete(uid);
+              publicProjectionCache.set(uid, {
+                projection: null,
+                fetchedAt: Date.now(),
+              });
+              return null;
+            }
+            suspendedOrUnavailableAuthorCache.delete(uid);
+            const projection = toPublicProfileProjection(profile);
             publicProjectionCache.set(uid, {
-              projection: null,
+              projection,
               fetchedAt: Date.now(),
             });
-            return null;
+            return { uid, projection };
+          } catch (error) {
+            if (isPermissionDeniedError(error)) {
+              suspendedOrUnavailableAuthorCache.set(uid, Date.now());
+              publicProjectionCache.set(uid, {
+                projection: null,
+                fetchedAt: Date.now(),
+              });
+              return null;
+            }
+            throw error;
           }
-          const profile = snap.data() as PublicUserProfile;
-          if (!isProfileAccessibleByDirectInteraction(profile)) {
-            publicProjectionCache.set(uid, {
-              projection: null,
-              fetchedAt: Date.now(),
-            });
-            return null;
-          }
-          const projection = toPublicProfileProjection(profile);
-          publicProjectionCache.set(uid, {
-            projection,
-            fetchedAt: Date.now(),
-          });
-          return { uid, projection };
         })
       )
     );
@@ -2597,18 +2674,23 @@ export async function fetchCommunityFeedPage(input: {
 
         const followedSet = new Set(resolvedFollowedUids);
         const allMatching = sortLatestCommunityPosts(
-          allPosts.filter((post) => followedSet.has(post.ownerUID))
+          allPosts.filter(
+            (post) =>
+              followedSet.has(post.ownerUID) &&
+              !isAuthorUidPubliclySuspendedOrUnavailable(post.ownerUID)
+          )
         );
         const page = sliceWithOffsetCursor(allMatching, pageSize, offset);
         const authorMap = await fetchPublicProfileProjectionsByUids(
           page.items.map((p) => p.ownerUID)
         );
         return {
-          items: page.items
-            .map((post) => ({ post, author: authorMap.get(post.ownerUID) ?? null }))
-            .filter(
-              (entry) => !entry.author || entry.author.accountStatus !== 'suspended'
-            ),
+          items: filterCommunityPostsByAccessibleAuthors(
+            page.items.map((post) => ({
+              post,
+              author: authorMap.get(post.ownerUID) ?? null,
+            }))
+          ),
           nextCursor:
             page.nextOffset !== null
               ? { mode: 'offset', offset: page.nextOffset }
@@ -2628,20 +2710,22 @@ export async function fetchCommunityFeedPage(input: {
       ]);
 
       if (input.tab === 'latest') {
-        const ordered = sortLatestCommunityPosts(allPosts);
+        const ordered = sortLatestCommunityPosts(
+          allPosts.filter(
+            (post) => !isAuthorUidPubliclySuspendedOrUnavailable(post.ownerUID)
+          )
+        );
         const page = sliceWithOffsetCursor(ordered, pageSize, offset);
         const authorMap = await fetchPublicProfileProjectionsByUids(
           page.items.map((p) => p.ownerUID)
         );
         return {
-          items: page.items
-            .map((post) => ({
+          items: filterCommunityPostsByAccessibleAuthors(
+            page.items.map((post) => ({
               post,
               author: authorMap.get(post.ownerUID) ?? null,
             }))
-            .filter(
-              (entry) => !entry.author || entry.author.accountStatus !== 'suspended'
-            ),
+          ),
           nextCursor:
             page.nextOffset !== null
               ? { mode: 'offset', offset: page.nextOffset }
@@ -2652,52 +2736,22 @@ export async function fetchCommunityFeedPage(input: {
         };
       }
 
-      // 'for-you': seed ranking with already-cached projections synchronously,
-      // then resolve only the candidate slice authors instead of fanning out to all 2400 posts.
-      const cachedAuthorMap = new Map<string, PublicProfileProjection>();
-      for (const post of allPosts) {
-        const cachedProj = getCachedPublicProfileProjection(post.ownerUID);
-        if (cachedProj) {
-          cachedAuthorMap.set(post.ownerUID, cachedProj);
-        }
-      }
-
-      const followedSet = new Set(resolvedFollowedUids);
-      const initialOrdered = rankForYouCommunityPosts(allPosts, {
-        ...input.rankingOptions,
-        followedUids: followedSet,
-        authorMap: cachedAuthorMap,
-      });
-
-      const candidateLimit = Math.max(offset + pageSize * 3, 32);
-      const candidateAuthors = initialOrdered
-        .slice(0, candidateLimit)
-        .map((p) => p.ownerUID);
-      const sliceAuthorMap = await fetchPublicProfileProjectionsByUids(
-        candidateAuthors
+      // 'for-you': newest-first feed with hydrated non-suspended author filtering
+      const orderedForYou = sortLatestCommunityPosts(
+        allPosts.filter(
+          (post) => !isAuthorUidPubliclySuspendedOrUnavailable(post.ownerUID)
+        )
       );
-      sliceAuthorMap.forEach((proj, uid) => cachedAuthorMap.set(uid, proj));
+      const page = sliceWithOffsetCursor(orderedForYou, pageSize, offset);
+      const authorMap = await fetchPublicProfileProjectionsByUids(
+        page.items.map((p) => p.ownerUID)
+      );
 
-      const refinedOrdered = rankForYouCommunityPosts(allPosts, {
-        ...input.rankingOptions,
-        followedUids: followedSet,
-        authorMap: cachedAuthorMap,
-      });
-      const page = sliceWithOffsetCursor(refinedOrdered, pageSize, offset);
-      const pageMissingUids = page.items
-        .map((p) => p.ownerUID)
-        .filter((uid) => !cachedAuthorMap.has(uid));
-      if (pageMissingUids.length > 0) {
-        const extraMap = await fetchPublicProfileProjectionsByUids(pageMissingUids);
-        extraMap.forEach((proj, uid) => cachedAuthorMap.set(uid, proj));
-      }
-
-      // Warm remaining uncached author projections asynchronously in background
       if (offset === 0) {
-        const remainingUids = refinedOrdered
-          .slice(candidateLimit, candidateLimit + 40)
+        const remainingUids = orderedForYou
+          .slice(pageSize, pageSize + 40)
           .map((p) => p.ownerUID)
-          .filter((uid) => !cachedAuthorMap.has(uid));
+          .filter((uid) => !authorMap.has(uid));
         if (remainingUids.length > 0) {
           void fetchPublicProfileProjectionsByUids(remainingUids).catch(
             () => undefined
@@ -2706,14 +2760,12 @@ export async function fetchCommunityFeedPage(input: {
       }
 
       return {
-        items: page.items
-          .map((post) => ({
+        items: filterCommunityPostsByAccessibleAuthors(
+          page.items.map((post) => ({
             post,
-            author: cachedAuthorMap.get(post.ownerUID) ?? null,
+            author: authorMap.get(post.ownerUID) ?? null,
           }))
-          .filter(
-            (entry) => !entry.author || entry.author.accountStatus !== 'suspended'
-          ),
+        ),
         nextCursor:
           page.nextOffset !== null
             ? { mode: 'offset', offset: page.nextOffset }
@@ -2749,14 +2801,16 @@ export async function fetchPublicCommunityFeed(
 export async function fetchPublicCommunityFeedWithAuthors(
   maxItems = 20
 ): Promise<CommunityPostWithAuthor[]> {
-  const posts = await fetchPublicCommunityFeed(maxItems);
+  const posts = await fetchPublicCommunityFeed(Math.min(maxItems * 2, 60));
   const authorMap = await fetchPublicProfileProjectionsByUids(
     posts.map((post) => post.ownerUID)
   );
-  return posts.map((post) => ({
-    post,
-    author: authorMap.get(post.ownerUID) ?? null,
-  }));
+  return filterCommunityPostsByAccessibleAuthors(
+    posts.map((post) => ({
+      post,
+      author: authorMap.get(post.ownerUID) ?? null,
+    }))
+  ).slice(0, maxItems);
 }
 
 export async function fetchFollowingFeedPosts(
@@ -2858,21 +2912,42 @@ export async function searchHomeScope(
     const userProfiles = usersSnap.docs.map(
       (item) => item.data() as PublicUserProfile
     );
+    const activeProfiles = userProfiles.filter(
+      (profile) => !profile.isHiddenFromDirectory && profile.accountStatus !== 'suspended'
+    );
+    const suspendedUids = new Set(
+      userProfiles
+        .filter((profile) => profile.accountStatus === 'suspended')
+        .map((profile) => profile.uid)
+    );
     const userMap = new Map<string, PublicProfileProjection>();
-    for (const profile of userProfiles) {
-      if (!profile.isHiddenFromDirectory && profile.accountStatus !== 'suspended') {
-        userMap.set(profile.uid, toPublicProfileProjection(profile));
-      }
+    for (const profile of activeProfiles) {
+      userMap.set(profile.uid, toPublicProfileProjection(profile));
     }
 
-    const members = filterMemberMatches(userProfiles, rawQuery).slice(0, 20);
-    const postItems: SearchableCommunityPostItem[] = postsSnap.docs.map((item) => {
-      const post = item.data() as CommunityPost;
-      return {
-        post,
-        author: userMap.get(post.ownerUID) ?? null,
-      };
-    });
+    const rawPosts = postsSnap.docs.map((item) => item.data() as CommunityPost);
+    const missingAuthorUids = rawPosts
+      .map((post) => post.ownerUID)
+      .filter(
+        (uid) =>
+          !userMap.has(uid) &&
+          !suspendedUids.has(uid) &&
+          !isAuthorUidPubliclySuspendedOrUnavailable(uid)
+      );
+    if (missingAuthorUids.length > 0) {
+      const extraAuthors = await fetchPublicProfileProjectionsByUids(missingAuthorUids);
+      extraAuthors.forEach((proj, uid) => userMap.set(uid, proj));
+    }
+
+    const members = filterMemberMatches(activeProfiles, rawQuery).slice(0, 20);
+    const postItems: SearchableCommunityPostItem[] = filterCommunityPostsByAccessibleAuthors(
+      rawPosts
+        .filter((post) => !suspendedUids.has(post.ownerUID))
+        .map((post) => ({
+          post,
+          author: userMap.get(post.ownerUID) ?? null,
+        }))
+    );
 
     const posts = filterCommunityPosts(postItems, rawQuery).slice(0, 20);
     return { members, posts };
@@ -2917,7 +2992,14 @@ export async function searchMarketplaceScope(
       )
     );
     const listings = snap.docs.map((item) => item.data() as MarketplaceListing);
-    return filterMarketplaceListings(listings, rawQuery).slice(0, 25);
+    const sellers = await fetchPublicProfileProjectionsByUids(
+      listings.map((item) => item.ownerUID)
+    );
+    const activeListings = listings.filter((item) => {
+      const seller = sellers.get(item.ownerUID);
+      return Boolean(seller && seller.accountStatus !== 'suspended');
+    });
+    return filterMarketplaceListings(activeListings, rawQuery).slice(0, 25);
   } catch (error) {
     handleFirestoreError(
       error,

@@ -1139,6 +1139,7 @@ service cloud.firestore {
         data.eventType in [
           'follow', 'comment', 'reply', 'mention', 'anonymous_reply', 'anonymous_reaction', 'reaction',
           'marketplace_approved', 'marketplace_rejected', 'marketplace_expired',
+          'new_post', 'new_anonymous_post', 'new_marketplace_listing',
           'new_opportunity', 'new_event', 'badge_change', 'account_change',
           'announcement', 'official_update'
         ] &&
@@ -1342,9 +1343,12 @@ service cloud.firestore {
         resource == null ||
         isSupremeAdmin() ||
         isOwnerOf(userId) ||
-        isUndergroundSupremeAdminEmail() ||
-        (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory != true) ||
-        ('hasPublicActivity' in existing() && existing().hasPublicActivity == true)
+        isUndergroundSupremeAdminEmail() || (
+          (!('accountStatus' in existing()) || existing().accountStatus != 'suspended') && (
+            (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory != true) ||
+            ('hasPublicActivity' in existing() && existing().hasPublicActivity == true)
+          )
+        )
       );
       allow list: if !('isHiddenFromDirectory' in existing()) ||
         existing().isHiddenFromDirectory == false ||
@@ -1486,6 +1490,28 @@ service cloud.firestore {
                 isEffectiveUsernameOwner(getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data, request.auth.uid))
             )
           ) ||
+          // [PUBLIC PROFILE UPDATE RULE] Any signed-in owner (even suspended or unverified) can update their own profile, username, avatar/cover, and privacy flags
+          (isSignedIn() &&
+            isOwnerOf(userId) &&
+            (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['hasPublicActivity']) || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false) && (
+              isValidUserProfileFieldPatch(incoming(), existing()) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly([
+                'photoUrl', 'coverUrl', 'photoImageId', 'coverImageId', 'updatedAt'
+              ]) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['photoUrl']) || isOptionalShortString(incoming(), 'photoUrl', 512)) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['coverUrl']) || isOptionalShortString(incoming(), 'coverUrl', 512)) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['photoImageId']) || isOptionalValidImageId(incoming(), 'photoImageId')) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['coverImageId']) || isOptionalValidImageId(incoming(), 'coverImageId'))
+              ) ||
+              (incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly', 'showOnlineStatus']) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly']) || incoming().showWhatsappPublicly is bool) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['showOnlineStatus']) || incoming().showOnlineStatus is bool) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['isOnline']) || incoming().isOnline is bool) &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['lastSeenAt']) || incoming().lastSeenAt == request.time) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['showWhatsappPublicly', 'showOnlineStatus', 'isOnline', 'lastSeenAt', 'updatedAt'])
+              )
+            )
+          ) ||
           // [ADMIN RULE] Designated Supreme Admin governance updates (protects peer & Underground Supreme Admin; only assigns Verified/Moderator/Member)
           (isSupremeAdmin() &&
             userId != request.auth.uid &&
@@ -1525,7 +1551,7 @@ service cloud.firestore {
       );
       allow update: if isValidId(userId) && isOwnerOf(userId) && (
         isSupremeAdmin() || (
-          isActiveSignedInUser() &&
+          isSignedIn() &&
           (!('uid' in existing()) || incoming().uid == existing().uid) &&
           (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['showSupremeAdminBadge']) || !('showSupremeAdminBadge' in incoming()) || incoming().showSupremeAdminBadge == false) &&
           incoming().updatedAt == request.time && (
@@ -1717,7 +1743,7 @@ service cloud.firestore {
       );
       allow update: if username is string && username.size() >= 3 && username.size() <= 32 && username.matches('^[a-z0-9_]+$') && (
         isSupremeAdmin() || (
-          isActiveSignedInUser() &&
+          isSignedIn() &&
           (isUsernameOwnedBy(existing(), request.auth.uid) ||
             isEffectiveUsernameOwner(existing(), request.auth.uid)) &&
           ((!('ownerUID' in existing()) || !(existing().ownerUID is string) || existing().ownerUID == '') ? (!('ownerUID' in incoming()) || incoming().ownerUID == request.auth.uid) : incoming().ownerUID == existing().ownerUID) &&
@@ -2366,25 +2392,36 @@ service cloud.firestore {
                   : existsAfter(/databases/$(database)/documents/updates/$(incoming().targetId))
               ))
           )
+        ) || (
+          isSignedIn() &&
+          isValidMediaImage(incoming(), imageId) &&
+          incoming().createdAt == request.time &&
+          incoming().targetCollection in ['users_avatar', 'users_cover'] &&
+          incoming().targetId == request.auth.uid
         )
       );
       allow update: if isSupremeAdmin();
-      allow delete: if isValidId(imageId) && isActiveSignedInUser() && (
-        (existing().targetCollection != 'anonymousPosts' && (
-          ('ownerUID' in existing() && existing().ownerUID == request.auth.uid) ||
-          (existing().targetCollection in ['users_avatar', 'users_cover'] && existing().targetId == request.auth.uid) ||
-          isSupremeAdmin() ||
-          (existing().targetCollection == 'posts' && isModerator() && 'ownerUID' in existing() && isValidId(existing().ownerUID) && (!hasRoleDoc(existing().ownerUID) || roleDoc(existing().ownerUID).role == 'member'))
-        )) ||
-        (existing().targetCollection == 'anonymousPosts' && (
-          isSupremeAdmin() ||
-          (exists(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)) && (
-            get(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)).data.authorUid == request.auth.uid ||
-            (isModerator() && get(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)).data.authorRole == 'member')
+      allow delete: if isValidId(imageId) && (
+        (isActiveSignedInUser() && (
+          (existing().targetCollection != 'anonymousPosts' && (
+            ('ownerUID' in existing() && existing().ownerUID == request.auth.uid) ||
+            (existing().targetCollection in ['users_avatar', 'users_cover'] && existing().targetId == request.auth.uid) ||
+            isSupremeAdmin() ||
+            (existing().targetCollection == 'posts' && isModerator() && 'ownerUID' in existing() && isValidId(existing().ownerUID) && (!hasRoleDoc(existing().ownerUID) || roleDoc(existing().ownerUID).role == 'member'))
           )) ||
-          (exists(/databases/$(database)/documents/anonymousPosts/$(existing().targetId)) &&
-            !existsAfter(/databases/$(database)/documents/anonymousPosts/$(existing().targetId)))
-        ))
+          (existing().targetCollection == 'anonymousPosts' && (
+            isSupremeAdmin() ||
+            (exists(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)) && (
+              get(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)).data.authorUid == request.auth.uid ||
+              (isModerator() && get(/databases/$(database)/documents/anonymousIdentityMappings/$(existing().targetId)).data.authorRole == 'member')
+            )) ||
+            (exists(/databases/$(database)/documents/anonymousPosts/$(existing().targetId)) &&
+              !existsAfter(/databases/$(database)/documents/anonymousPosts/$(existing().targetId)))
+          ))
+        )) ||
+        (isSignedIn() &&
+          existing().targetCollection in ['users_avatar', 'users_cover'] &&
+          existing().targetId == request.auth.uid)
       );
     }
 
@@ -2693,7 +2730,22 @@ service cloud.firestore {
             (isActiveSignedInUser() &&
               incoming().eventType == 'marketplace_expired' &&
               incoming().recipientUid == request.auth.uid &&
-              !('actorUid' in incoming()))
+              !('actorUid' in incoming())) ||
+            ((isVerifiedMember() || isModerator()) &&
+              isActiveSignedInUser() &&
+              incoming().eventType in ['new_post', 'new_marketplace_listing'] &&
+              incoming().recipientUid != request.auth.uid &&
+              (!('actorUid' in incoming()) || incoming().actorUid == request.auth.uid) &&
+              exists(/databases/$(database)/documents/users/$(incoming().recipientUid))) ||
+            (isActiveSignedInUser() &&
+              incoming().eventType == 'new_anonymous_post' &&
+              incoming().recipientUid != request.auth.uid &&
+              !('actorUid' in incoming()) &&
+              !('actorUsername' in incoming()) &&
+              !('actorName' in incoming()) &&
+              !('actorPhotoUrl' in incoming()) &&
+              !('actorPhotoImageId' in incoming()) &&
+              exists(/databases/$(database)/documents/users/$(incoming().recipientUid)))
           )
         )
       );

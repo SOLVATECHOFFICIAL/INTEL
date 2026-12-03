@@ -65,29 +65,13 @@ export function sortEventsChronologicalClient<
 export function sortCommunityPostsClient(
   items: readonly CommunityPost[]
 ): CommunityPost[] {
-  return [...items].sort((a, b) => {
-    if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
-      return a.isPinned ? -1 : 1;
-    }
-    const aMs = extractTimestampMs(a.createdAt) ?? 0;
-    const bMs = extractTimestampMs(b.createdAt) ?? 0;
-    if (bMs !== aMs) return bMs - aMs;
-    return a.id.localeCompare(b.id);
-  });
+  return sortTimestampedDesc(items);
 }
 
 export function sortAdminUpdatesClient(
   items: readonly AdminUpdate[]
 ): AdminUpdate[] {
-  return [...items].sort((a, b) => {
-    if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
-      return a.isPinned ? -1 : 1;
-    }
-    const aMs = extractTimestampMs(a.createdAt) ?? 0;
-    const bMs = extractTimestampMs(b.createdAt) ?? 0;
-    if (bMs !== aMs) return bMs - aMs;
-    return a.id.localeCompare(b.id);
-  });
+  return sortTimestampedDesc(items);
 }
 
 export function filterAndSortCommentsForTarget<

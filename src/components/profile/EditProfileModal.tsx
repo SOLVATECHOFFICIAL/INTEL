@@ -3,8 +3,10 @@ import { Loader2, X } from 'lucide-react';
 import { useFirebase } from '../../context/firebaseContext';
 import {
   checkUsernameAvailability,
-  updateMemberAccountProfileAndUsername,
 } from '../../services/firestoreFoundation';
+import {
+  updatePublicProfileAndUsername,
+} from '../../services/publicProfileUpdate';
 import { BLUEPRINT_LIMITS, type PublicUserProfile } from '../../types/database';
 import {
   ACCOUNT_CATEGORY_OPTIONS,
@@ -135,7 +137,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (saving || isSuspended) return;
+    if (saving) return;
 
     setErrorMessage(null);
     setStatusMessage(null);
@@ -178,7 +180,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     setErrors({});
     setSaving(true);
     try {
-      const result = await updateMemberAccountProfileAndUsername(
+      const result = await updatePublicProfileAndUsername(
         uid,
         currentUsername,
         payload,
@@ -286,7 +288,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   id="modal-fullname"
                   type="text"
                   required
-                  disabled={isSuspended}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:focus:border-sky-500"
@@ -307,7 +308,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   id="modal-username"
                   type="text"
                   required
-                  disabled={isSuspended}
                   value={username}
                   onChange={(e) => handleUsernameChange(e.target.value)}
                   className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:focus:border-sky-500"
@@ -341,7 +341,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               <textarea
                 id="modal-bio"
                 rows={3}
-                disabled={isSuspended}
                 maxLength={BLUEPRINT_LIMITS.bioMax}
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
@@ -367,7 +366,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 <input
                   id="modal-department"
                   type="text"
-                  disabled={isSuspended}
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
                   className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:focus:border-sky-500"
@@ -389,7 +387,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 <input
                   id="modal-faculty"
                   type="text"
-                  disabled={isSuspended}
                   value={faculty}
                   onChange={(e) => setFaculty(e.target.value)}
                   placeholder="e.g. Science and Technology Education"
@@ -411,7 +408,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 </label>
                 <select
                   id="modal-level"
-                  disabled={isSuspended}
                   value={level}
                   onChange={(e) => setLevel(e.target.value)}
                   className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:focus:border-sky-500"
@@ -441,7 +437,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 </label>
                 <select
                   id="modal-category"
-                  disabled={isSuspended}
                   value={accountCategory}
                   onChange={(e) => setAccountCategory(e.target.value)}
                   className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:focus:border-sky-500"
@@ -475,7 +470,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               <input
                 id="modal-whatsapp"
                 type="tel"
-                disabled={isSuspended}
                 value={publicWhatsapp}
                 onChange={(e) => setPublicWhatsapp(e.target.value)}
                 placeholder="+234 800 000 0000"
@@ -507,9 +501,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={
-                  saving || isSuspended || usernameStatus.state === 'taken'
-                }
+                disabled={saving || usernameStatus.state === 'taken'}
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#1E88E5] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1565C0] disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
               >
                 {saving && (

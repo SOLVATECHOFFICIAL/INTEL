@@ -8,6 +8,7 @@ import {
   Check,
   CheckCheck,
   CornerDownRight,
+  FileText,
   Heart,
   Loader2,
   Mail,
@@ -102,6 +103,17 @@ function renderNotificationTypeVisual(eventType: NotificationEventType) {
         bgClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900/60',
         Icon: UserPlus,
       };
+    case 'new_post':
+      return {
+        bgClass: 'bg-sky-50 text-[#1E88E5] border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/60',
+        Icon: FileText,
+      };
+    case 'new_anonymous_post':
+      return {
+        bgClass: 'bg-[#0B1A2E] text-[#1E88E5] border-[#0B1A2E] dark:border-slate-700',
+        Icon: Shield,
+      };
+    case 'new_marketplace_listing':
     case 'marketplace_approved':
     case 'marketplace_rejected':
     case 'marketplace_expired':
@@ -452,7 +464,8 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
             {visibleNotifications.map((item) => {
               const isAnonActivity =
                 item.eventType === 'anonymous_reply' ||
-                item.eventType === 'anonymous_reaction';
+                item.eventType === 'anonymous_reaction' ||
+                item.eventType === 'new_anonymous_post';
               const actorUsername = isAnonActivity
                 ? null
                 : extractActorUsernameFromNotification(item);

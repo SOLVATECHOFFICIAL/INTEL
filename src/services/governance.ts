@@ -70,20 +70,29 @@ import {
 import { validateTrustedContactWhatsapp } from '../utils/trustedDirectory';
 import { extractTimestampMs } from '../utils/contextualSearch';
 import type { CompressedImageResult } from '../utils/imageCompression';
-import { buildMarketplaceReviewNotificationId } from '../utils/notifications';
+import {
+  buildMarketplaceReviewNotificationId,
+  buildNewMarketplaceListingNotificationId,
+  summarizeNotificationExcerpt,
+} from '../utils/notifications';
 import { SingleFlightRegistry } from '../utils/cacheSync';
 import {
   notifyMarketplaceListingCreated,
   notifyMarketplaceListingDeleted,
   notifyMarketplaceListingUpdated,
   notifyMarketplaceUpdatesMutated,
+  notifyProfileUpdated,
   notifyTrustedContactMutated,
 } from './cacheInvalidation';
 import {
   createSafeMemberNotification,
+  fetchAllActiveDirectoryRecipientUids,
   fetchPublicProfileProjectionsByUids,
 } from './firestoreFoundation';
-import { triggerBestEffortPushDispatch } from './webPush';
+import {
+  triggerBestEffortPushBroadcast,
+  triggerBestEffortPushDispatch,
+} from './webPush';
 import {
   commitFreshWriteBatchWithPermissionRetry,
   runWithPermissionRetry,
@@ -749,6 +758,7 @@ export async function toggleMemberAccountSuspensionAtomically(input: {
       }
     );
     if (statusChanged) {
+      notifyProfileUpdated({ uid: input.targetUid });
       void triggerBestEffortPushDispatch({
         notificationId: notifId,
         recipientUid: input.targetUid,
@@ -1011,7 +1021,19 @@ export async function fetchMarketplaceListingById(
     const snap = await getDoc(
       doc(db, COLLECTION_NAMES.marketplaceListings, listingId)
     );
-    return snap.exists() ? (snap.data() as MarketplaceListing) : null;
+    if (!snap.exists()) return null;
+    const listing = snap.data() as MarketplaceListing;
+    const viewerUid = auth.currentUser?.uid ?? null;
+    if (viewerUid !== listing.ownerUID) {
+      const sellers = await fetchPublicProfileProjectionsByUids([
+        listing.ownerUID,
+      ]).catch(() => new Map<string, PublicProfileProjection>());
+      const seller = sellers.get(listing.ownerUID);
+      if (!seller || seller.accountStatus === 'suspended') {
+        return null;
+      }
+    }
+    return listing;
   } catch (error) {
     if (isFirebaseErrorCode(error, 'permission-denied')) {
       return null;
@@ -1030,7 +1052,18 @@ export async function fetchPublicMarketplaceListings(): Promise<
         filter: { field: 'status', op: '==', value: 'active' },
         maxDocs: 1500,
       });
-      return filterAndSortActiveMarketplaceListings(pool.items, Date.now());
+      const activeListings = filterAndSortActiveMarketplaceListings(
+        pool.items,
+        Date.now()
+      );
+      if (activeListings.length === 0) return [];
+      const sellers = await fetchPublicProfileProjectionsByUids(
+        activeListings.map((item) => item.ownerUID)
+      ).catch(() => new Map<string, PublicProfileProjection>());
+      return activeListings.filter((item) => {
+        const seller = sellers.get(item.ownerUID);
+        return Boolean(seller && seller.accountStatus !== 'suspended');
+      });
     } catch (error) {
       handleFirestoreError(
         error,
@@ -1233,6 +1266,12 @@ export async function createMarketplaceListingItem(
       expiresAt: expiryDate.getTime(),
     };
     notifyMarketplaceListingCreated(createdListing);
+    if (autoApprove) {
+      void notifyUsersOfNewMarketplaceListing({
+        listing: createdListing,
+        actorUid: input.ownerUID,
+      });
+    }
     return createdListing;
   } catch (error) {
     handleFirestoreError(
@@ -1240,6 +1279,95 @@ export async function createMarketplaceListingItem(
       OperationType.CREATE,
       `${COLLECTION_NAMES.marketplaceListings}/${listingId}`
     );
+  }
+}
+
+export async function notifyUsersOfNewMarketplaceListing(input: {
+  listing: Pick<MarketplaceListing, 'id' | 'ownerUID' | 'title' | 'description' | 'mediaItems'>;
+  actorUid: string;
+}): Promise<void> {
+  if (!isValidFirestoreId(input.listing.id) || !isValidFirestoreId(input.actorUid)) {
+    return;
+  }
+
+  try {
+    const isUnderground = isUndergroundSupremeAdminUser(auth.currentUser);
+    const allRecipients = await fetchAllActiveDirectoryRecipientUids({
+      excludeUid: input.listing.ownerUID,
+    });
+    const recipientUids = allRecipients.filter((uid) => uid !== input.actorUid);
+
+    if (recipientUids.length === 0) return;
+
+    const headline = summarizeNotificationExcerpt(
+      `New Marketplace Listing: ${input.listing.title}`,
+      140
+    );
+    const bodyExcerpt = summarizeNotificationExcerpt(input.listing.description, 220);
+    const targetPath = `/?view=marketplace&listingId=${input.listing.id}`;
+    const targetImageId = input.listing.mediaItems?.[0]?.imageId;
+
+    const CHUNK_SIZE = 380;
+    const createdNotificationIds: string[] = [];
+
+    for (let i = 0; i < recipientUids.length; i += CHUNK_SIZE) {
+      const chunk = recipientUids.slice(i, i + CHUNK_SIZE);
+      const chunkEntries = chunk.map((uid) => ({
+        uid,
+        notifId: buildNewMarketplaceListingNotificationId(input.listing.id, uid),
+      }));
+
+      await commitFreshWriteBatchWithPermissionRetry(
+        () => writeBatch(db),
+        (batch) => {
+          for (const entry of chunkEntries) {
+            const notifDoc: Record<string, unknown> = {
+              id: entry.notifId,
+              recipientUid: entry.uid,
+              eventType: 'new_marketplace_listing',
+              title: headline,
+              targetPath,
+              isRead: false,
+              createdAt: serverTimestamp(),
+            };
+            if (bodyExcerpt) {
+              notifDoc.body = bodyExcerpt;
+            }
+            if (targetImageId && isValidFirestoreId(targetImageId)) {
+              notifDoc.targetImageId = targetImageId;
+            }
+            if (!isUnderground) {
+              notifDoc.actorUid = input.actorUid;
+            }
+            batch.set(
+              doc(db, COLLECTION_NAMES.notifications, entry.notifId),
+              notifDoc
+            );
+          }
+        },
+        {
+          actorUid: input.actorUid,
+          refreshToken: () => refreshAuthSessionToken(input.actorUid),
+        }
+      );
+
+      for (const entry of chunkEntries) {
+        createdNotificationIds.push(entry.notifId);
+      }
+    }
+
+    if (createdNotificationIds.length > 0) {
+      void triggerBestEffortPushBroadcast({
+        eventType: 'new_marketplace_listing',
+        title: headline,
+        body: bodyExcerpt || undefined,
+        targetPath,
+        recipientUids,
+        notificationIds: createdNotificationIds,
+      });
+    }
+  } catch {
+    // Non-blocking fan-out: marketplace listing creation/approval remains intact
   }
 }
 
@@ -1328,6 +1456,12 @@ export async function reviewPendingMarketplaceListing(input: {
     }
 
     notifyMarketplaceListingUpdated(updated);
+    if (input.decision === 'approved') {
+      void notifyUsersOfNewMarketplaceListing({
+        listing: updated,
+        actorUid: input.actorUid,
+      });
+    }
     return updated;
   } catch (error) {
     if (error instanceof Error && !('code' in error)) {
