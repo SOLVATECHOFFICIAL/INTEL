@@ -626,9 +626,18 @@ export const MarketplaceListingComments: React.FC<
       {errorMessage && (
         <div
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
         >
-          {errorMessage}
+          <span>{errorMessage}</span>
+          {errorMessage.toLowerCase().includes('refresh') && (
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500"
+            >
+              Refresh page
+            </button>
+          )}
         </div>
       )}
 

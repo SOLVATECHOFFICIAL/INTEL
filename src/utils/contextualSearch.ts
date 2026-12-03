@@ -333,22 +333,59 @@ export function extractTimestampMs(value: unknown): number | null {
     return value;
   }
   if (typeof value === 'string') {
-    const parsed = Date.parse(value);
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const numeric = Number(trimmed);
+      return Number.isFinite(numeric) ? numeric : null;
+    }
+    const parsed = Date.parse(trimmed);
     return Number.isFinite(parsed) ? parsed : null;
   }
   if (value instanceof Date) {
-    return value.getTime();
+    const time = value.getTime();
+    return Number.isFinite(time) ? time : null;
   }
   if (typeof value === 'object' && value !== null) {
-    const maybe = value as { toMillis?: () => number; seconds?: number };
+    const maybe = value as {
+      toMillis?: () => number;
+      seconds?: number;
+      _seconds?: number;
+    };
     if (typeof maybe.toMillis === 'function') {
-      return maybe.toMillis();
+      const ms = maybe.toMillis();
+      return typeof ms === 'number' && Number.isFinite(ms) ? ms : null;
     }
-    if (typeof maybe.seconds === 'number') {
+    if (typeof maybe.seconds === 'number' && Number.isFinite(maybe.seconds)) {
       return maybe.seconds * 1000;
+    }
+    if (typeof maybe._seconds === 'number' && Number.isFinite(maybe._seconds)) {
+      return maybe._seconds * 1000;
     }
   }
   return null;
+}
+
+const MIN_VALID_PLATFORM_TIMESTAMP_MS = Date.UTC(2020, 0, 1);
+
+export function formatCalendarDateLabel(
+  value: unknown,
+  fallback = 'Recently'
+): string {
+  const rawMs = extractTimestampMs(value);
+  if (rawMs === null || !Number.isFinite(rawMs) || rawMs <= 0) {
+    return fallback;
+  }
+  const normalizedMs =
+    rawMs >= 1_000_000_000 && rawMs < 10_000_000_000 ? rawMs * 1000 : rawMs;
+  if (normalizedMs < MIN_VALID_PLATFORM_TIMESTAMP_MS) {
+    return fallback;
+  }
+  return new Date(normalizedMs).toLocaleDateString('en-NG', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 export function deduplicateByKey<T>(items: T[], getKey: (item: T) => string): T[] {

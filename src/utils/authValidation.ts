@@ -682,6 +682,9 @@ export function isFirebaseErrorCode(error: unknown, expectedCode: string): boole
 const FIRESTORE_CONNECTION_FAILURE_PATTERN =
   /Connection failed|the client is offline|Request time out|Failed to get document|Could not reach Cloud Firestore backend|The operation could not be completed|code=unavailable|Target ID already exists/i;
 
+const FIRESTORE_INTERNAL_ASSERTION_PATTERN =
+  /INTERNAL ASSERTION FAILED|Unexpected state\s*\(ID:/i;
+
 export function formatFirestoreOrAppError(
   error: unknown,
   fallbackMessage: string
@@ -698,6 +701,9 @@ export function formatFirestoreOrAppError(
         if (/Missing or insufficient permissions/i.test(parsed.error)) {
           return 'Permission denied by database security rules. Please verify your details and try again.';
         }
+        if (FIRESTORE_INTERNAL_ASSERTION_PATTERN.test(parsed.error)) {
+          return 'Live sync connection was interrupted. Please refresh the page and try again.';
+        }
         if (FIRESTORE_CONNECTION_FAILURE_PATTERN.test(parsed.error)) {
           return 'Network connection interrupted while reaching campus servers. Please check your internet connection and try again.';
         }
@@ -710,6 +716,10 @@ export function formatFirestoreOrAppError(
 
   if (/Missing or insufficient permissions/i.test(rawMessage)) {
     return 'Permission denied by database security rules. Please verify your details and try again.';
+  }
+
+  if (FIRESTORE_INTERNAL_ASSERTION_PATTERN.test(rawMessage)) {
+    return 'Live sync connection was interrupted. Please refresh the page and try again.';
   }
 
   if (FIRESTORE_CONNECTION_FAILURE_PATTERN.test(rawMessage)) {

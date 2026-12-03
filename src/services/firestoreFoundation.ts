@@ -35,6 +35,7 @@ import {
 } from '../lib/firebase';
 import {
   computeResilientSnapshotRetryDelayMs,
+  isFirestoreInternalAssertionError,
   isFirestoreTargetIdConflictError,
   isPermissionDeniedError,
   isTransientFirestoreConnectionError,
@@ -299,6 +300,12 @@ function subscribeWithTargetRecovery(options: {
       (error) => {
         if (disposed || generationClosed) return;
         if (options.shouldContinue && !options.shouldContinue()) return;
+
+        if (isFirestoreInternalAssertionError(error)) {
+          generationClosed = true;
+          options.onFatalError?.(error);
+          return;
+        }
 
         if (
           isFirestoreTargetIdConflictError(error) ||
@@ -592,11 +599,14 @@ export function subscribeMemberPresenceSnapshot(
   });
 }
 
+const SHARED_PRESENCE_CLEANUP_GRACE_MS = 1500;
+
 interface SharedPresenceEntry {
   listeners: Set<(projection: PublicProfileProjection | null) => void>;
   lastProjection: PublicProfileProjection | null;
   hasSnapshot: boolean;
   unsub: Unsubscribe | null;
+  pendingCleanupTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const sharedPresenceRegistry = new Map<string, SharedPresenceEntry>();
@@ -663,8 +673,12 @@ export function subscribeSharedMemberPresence(
       lastProjection: publicProjectionCache.get(targetUid)?.projection ?? null,
       hasSnapshot: false,
       unsub: null,
+      pendingCleanupTimer: null,
     };
     sharedPresenceRegistry.set(targetUid, entry);
+  } else if (entry.pendingCleanupTimer !== null) {
+    clearTimeout(entry.pendingCleanupTimer);
+    entry.pendingCleanupTimer = null;
   }
 
   entry.listeners.add(onPresenceUpdate);
@@ -700,14 +714,20 @@ export function subscribeSharedMemberPresence(
     const current = sharedPresenceRegistry.get(targetUid);
     if (!current) return;
     current.listeners.delete(onPresenceUpdate);
-    if (current.listeners.size === 0) {
-      try {
-        current.unsub?.();
-      } catch {
-        // Ignore cleanup errors
-      }
-      current.unsub = null;
-      sharedPresenceRegistry.delete(targetUid);
+    if (current.listeners.size === 0 && current.pendingCleanupTimer === null) {
+      current.pendingCleanupTimer = setTimeout(() => {
+        current.pendingCleanupTimer = null;
+        if (current.listeners.size > 0) return;
+        try {
+          current.unsub?.();
+        } catch {
+          // Ignore cleanup errors
+        }
+        current.unsub = null;
+        if (sharedPresenceRegistry.get(targetUid) === current) {
+          sharedPresenceRegistry.delete(targetUid);
+        }
+      }, SHARED_PRESENCE_CLEANUP_GRACE_MS);
     }
   };
 }

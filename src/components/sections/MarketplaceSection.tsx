@@ -74,7 +74,10 @@ import {
   buildWhatsAppChatUrl,
   formatFirestoreOrAppError,
 } from '../../utils/authValidation';
-import { extractTimestampMs } from '../../utils/contextualSearch';
+import {
+  extractTimestampMs,
+  formatCalendarDateLabel,
+} from '../../utils/contextualSearch';
 import {
   ALL_IMAGE_FILE_ACCEPT,
   compressImageFile,
@@ -131,6 +134,11 @@ interface GalleryMediaSource {
   key: string;
   imageId?: string;
   fallbackUrl?: string;
+}
+
+function formatListingPostedLabel(value: unknown): string {
+  const formatted = formatCalendarDateLabel(value, '');
+  return formatted ? `Posted on ${formatted}` : 'Posted recently';
 }
 
 function getListingGallerySources(
@@ -2035,8 +2043,8 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                         {item.title} — ₦{item.price.toLocaleString()}
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Remaining stock: {item.quantity} · Posted{' '}
-                        {new Date(Number(item.createdAt)).toLocaleDateString()}
+                        Remaining stock: {item.quantity} ·{' '}
+                        {formatListingPostedLabel(item.createdAt)}
                       </p>
                     </div>
 
@@ -2594,12 +2602,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                   Meetup &amp; Transaction: Direct between buyer and seller at
                   safe campus locations.
                 </p>
-                <p>
-                  Posted on{' '}
-                  {new Date(
-                    Number(selectedProduct.createdAt)
-                  ).toLocaleDateString()}
-                </p>
+                <p>{formatListingPostedLabel(selectedProduct.createdAt)}</p>
               </div>
 
               <MarketplaceListingComments

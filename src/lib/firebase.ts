@@ -8,9 +8,6 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-  persistentSingleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { COLLECTION_NAMES } from '../types/database';
@@ -100,40 +97,14 @@ function createFirestoreClient() {
       app,
       {
         experimentalAutoDetectLongPolling: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
       },
       configuredFirestoreDbId
     );
   } catch {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalAutoDetectLongPolling: true,
-          localCache: persistentLocalCache({
-            tabManager: persistentSingleTabManager({ forceOwnership: false }),
-          }),
-        },
-        configuredFirestoreDbId
-      );
-    } catch {
-      try {
-        return initializeFirestore(
-          app,
-          {
-            experimentalAutoDetectLongPolling: true,
-            localCache: memoryLocalCache(),
-          },
-          configuredFirestoreDbId
-        );
-      } catch {
-        return configuredFirestoreDbId
-          ? getFirestore(app, configuredFirestoreDbId)
-          : getFirestore(app);
-      }
-    }
+    return configuredFirestoreDbId
+      ? getFirestore(app, configuredFirestoreDbId)
+      : getFirestore(app);
   }
 }
 
@@ -242,18 +213,10 @@ export async function testConnection(): Promise<ConnectionCheckResult> {
     };
   }
 
-  let attempt = 0;
   try {
     await runWithFirestoreConnectionRetry(
-      async () => {
-        attempt += 1;
-        if (attempt > 1) {
-          await enableNetwork(db).catch(() => undefined);
-        }
-        return getDocFromServer(
-          doc(db, COLLECTION_NAMES.platformSettings, 'global')
-        );
-      },
+      async () =>
+        getDocFromServer(doc(db, COLLECTION_NAMES.platformSettings, 'global')),
       { maxAttempts: 3, baseDelayMs: 600 }
     );
     return { connected: true };

@@ -538,6 +538,21 @@ test('formatFirestoreOrAppError extracts clean error strings from structured Fir
     formatFirestoreOrAppError(new Error('Plain readable message'), 'Fallback'),
     'Plain readable message'
   );
+
+  const internalAssertionJson = new Error(
+    JSON.stringify({
+      error:
+        'FIRESTORE (13.4.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: b815)',
+      operationType: 'list',
+      path: 'postComments',
+    })
+  );
+  const formattedAssertion = formatFirestoreOrAppError(
+    internalAssertionJson,
+    'Fallback'
+  );
+  assert.match(formattedAssertion, /Live sync connection was interrupted/i);
+  assert.doesNotMatch(formattedAssertion, /INTERNAL ASSERTION FAILED/i);
 });
 
 test('resolveAuthoritativeMappingRole mirrors firestore.rules currentRoleString() across designated admins, stale owner docs, and absent docs', () => {

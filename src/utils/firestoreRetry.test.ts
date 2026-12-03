@@ -7,6 +7,7 @@ import {
   computeNextReactionTransactionState,
   computeResilientSnapshotRetryDelayMs,
   hasValidFirebaseConfig,
+  isFirestoreInternalAssertionError,
   isFirestoreSdkError,
   isFirestoreTargetIdConflictError,
   isPermissionDeniedError,
@@ -433,4 +434,29 @@ test('isFirestoreTargetIdConflictError and isTransientFirestoreConnectionError r
     'Fallback message'
   );
   assert.match(translated, /Network connection interrupted/i);
+});
+
+test('isFirestoreInternalAssertionError stops retry loops and formats b815/ca9 errors cleanly', () => {
+  const sdkCrash = new Error(
+    'FIRESTORE (13.4.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: b815) CONTEXT: {"VE":"Error: FIRESTORE (13.4.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: ca9)"}'
+  );
+  assert.equal(isFirestoreInternalAssertionError(sdkCrash), true);
+  assert.equal(isTransientFirestoreConnectionError(sdkCrash), false);
+
+  const rawTranslated = formatFirestoreOrAppError(sdkCrash, 'Fallback');
+  assert.match(rawTranslated, /Live sync connection was interrupted/i);
+  assert.doesNotMatch(rawTranslated, /INTERNAL ASSERTION FAILED/i);
+
+  const wrappedTranslated = formatFirestoreOrAppError(
+    new Error(
+      JSON.stringify({
+        error: sdkCrash.message,
+        operationType: 'list',
+        path: 'postComments',
+      })
+    ),
+    'Fallback'
+  );
+  assert.match(wrappedTranslated, /Live sync connection was interrupted/i);
+  assert.doesNotMatch(wrappedTranslated, /b815|ca9|postComments/i);
 });

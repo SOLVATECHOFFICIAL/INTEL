@@ -22,6 +22,8 @@ const TRANSIENT_MESSAGE_PATTERN =
   /Connection failed|the client is offline|Request time out|Failed to get document|Could not reach Cloud Firestore backend|The operation could not be completed|code=unavailable|Target ID already exists|network|transport|ECONNRESET|ETIMEDOUT/i;
 
 const TARGET_ID_CONFLICT_PATTERN = /Target ID already exists/i;
+const INTERNAL_ASSERTION_PATTERN =
+  /INTERNAL ASSERTION FAILED|Unexpected state\s*\(ID:/i;
 
 export function isFirestoreTargetIdConflictError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) {
@@ -34,6 +36,19 @@ export function isFirestoreTargetIdConflictError(error: unknown): boolean {
         ? String((error as { message: string }).message)
         : '';
   return TARGET_ID_CONFLICT_PATTERN.test(message);
+}
+
+export function isFirestoreInternalAssertionError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown }).message === 'string'
+        ? String((error as { message: string }).message)
+        : '';
+  return INTERNAL_ASSERTION_PATTERN.test(message);
 }
 
 export function computeResilientSnapshotRetryDelayMs(
@@ -78,6 +93,10 @@ export function hasValidFirebaseConfig(config: {
 
 export function isTransientFirestoreConnectionError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+
+  if (isFirestoreInternalAssertionError(error)) {
     return false;
   }
 

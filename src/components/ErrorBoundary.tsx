@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { formatFirestoreOrAppError } from '../utils/authValidation';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -19,17 +20,10 @@ export class ErrorBoundary extends Component<
   };
 
   public static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let displayMessage = 'An unexpected application error occurred.';
-    try {
-      const parsed = JSON.parse(error.message) as { error?: string };
-      if (parsed && typeof parsed.error === 'string' && parsed.error) {
-        displayMessage = parsed.error;
-      }
-    } catch {
-      if (error.message) {
-        displayMessage = error.message;
-      }
-    }
+    const displayMessage = formatFirestoreOrAppError(
+      error,
+      'An unexpected application error occurred.'
+    );
     return {
       hasError: true,
       message: displayMessage,
@@ -42,6 +36,12 @@ export class ErrorBoundary extends Component<
 
   private handleReset = (): void => {
     this.setState({ hasError: false, message: '' });
+  };
+
+  private handleReload = (): void => {
+    if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
   };
 
   public render(): ReactNode {
@@ -58,13 +58,22 @@ export class ErrorBoundary extends Component<
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={this.handleReset}
-              className="mt-5 inline-flex items-center rounded-lg bg-[#1E88E5] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1976D2]"
-            >
-              Try again
-            </button>
+            <div className="mt-5 flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={this.handleReset}
+                className="inline-flex items-center rounded-lg bg-[#1E88E5] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1976D2]"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={this.handleReload}
+                className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-[#0B1A2E] transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+              >
+                Reload page
+              </button>
+            </div>
           </div>
         </div>
       );

@@ -15,6 +15,7 @@ import {
   applyPostSearchFilters,
   buildSearchSuggestions,
   DEFAULT_SEARCH_FILTERS,
+  extractTimestampMs,
   filterAnonymousPosts,
   filterCampusEvents,
   filterCommunityPosts,
@@ -22,6 +23,7 @@ import {
   filterMemberMatches,
   filterOpportunities,
   filterTrustedContacts,
+  formatCalendarDateLabel,
   formatSearchUserError,
   sanitizeAnonymousPostForSearch,
   sanitizePublicProfileProjection,
@@ -573,4 +575,27 @@ test('sanitizePublicProfileProjection preserves online and lastSeenAt fields for
   assert.equal(hidden.showOnlineStatus, false);
   assert.equal(hidden.isOnline, undefined);
   assert.equal(hidden.lastSeenAt, undefined);
+});
+
+test('extractTimestampMs and formatCalendarDateLabel handle Firestore timestamps, _seconds, Unix seconds, and reject 1970s epoch dates', () => {
+  const sampleMs = Date.UTC(2026, 11, 2, 12, 0, 0);
+  const sampleSeconds = Math.floor(sampleMs / 1000);
+
+  assert.equal(extractTimestampMs(sampleMs), sampleMs);
+  assert.equal(extractTimestampMs(String(sampleMs)), sampleMs);
+  assert.equal(extractTimestampMs({ toMillis: () => sampleMs }), sampleMs);
+  assert.equal(extractTimestampMs({ seconds: sampleSeconds }), sampleSeconds * 1000);
+  assert.equal(extractTimestampMs({ _seconds: sampleSeconds }), sampleSeconds * 1000);
+  assert.equal(extractTimestampMs(null), null);
+
+  const formattedFromTimestamp = formatCalendarDateLabel({ seconds: sampleSeconds });
+  assert.match(formattedFromTimestamp, /2026/);
+
+  const formattedFromUnixSeconds = formatCalendarDateLabel(sampleSeconds);
+  assert.match(formattedFromUnixSeconds, /2026/);
+
+  // Guard against coerced/epoch 1970s timestamps like 1/10/1972
+  assert.equal(formatCalendarDateLabel(63_849_600_000, ''), '');
+  assert.equal(formatCalendarDateLabel(0, 'Recently'), 'Recently');
+  assert.equal(formatCalendarDateLabel(undefined, 'Recently'), 'Recently');
 });
