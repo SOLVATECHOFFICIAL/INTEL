@@ -75,10 +75,15 @@ export function getAdminClients(): {
   if (!serviceAccount) return null;
 
   try {
+    const projectId =
+      unquoteEnvValue(process.env.FIREBASE_PROJECT_ID) || serviceAccount.projectId;
     const app =
       getApps().length > 0
         ? getApp()
-        : initializeApp({ credential: cert(serviceAccount) });
+        : initializeApp({
+            credential: cert(serviceAccount),
+            projectId,
+          });
 
     const databaseId = resolveNormalizedFirestoreDatabaseId();
 

@@ -47,6 +47,7 @@ function seoDevEndpointsPlugin(env: Record<string, string>): Plugin {
       'VITE_WEB_PUSH_VAPID_PUBLIC_KEY',
       'WEB_PUSH_VAPID_PRIVATE_KEY',
       'WEB_PUSH_VAPID_SUBJECT',
+      'FIREBASE_PROJECT_ID',
       'FIREBASE_SERVICE_ACCOUNT_JSON',
       'FIREBASE_FIRESTORE_DATABASE_ID',
       'PUSH_WEBHOOK_SECRET',
