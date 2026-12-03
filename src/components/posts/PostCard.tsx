@@ -90,11 +90,15 @@ import {
   hasRecordedPostViewLocally,
   resolveActiveViewActor,
 } from '../../utils/postViews';
+import {
+  buildPostTextPreview,
+} from '../../utils/postTruncation';
 import { ProfileBadgesRow } from '../RoleBadge';
 import { TikTokFollowButton } from '../TikTokFollowButton';
 import { AvatarMedia } from '../media/FirestoreImage';
 import { FullScreenImageLightbox } from '../media/FullScreenImageLightbox';
 import { SquareImageGrid } from '../media/SquareImageGrid';
+import { FocusedPostModal } from '../shared/FocusedPostModal';
 import { LinkifiedText } from '../shared/LinkifiedText';
 import { ShareActionMenu } from '../shared/ShareActionMenu';
 
@@ -108,6 +112,8 @@ interface PostCardProps {
   isLiked: boolean;
   isSaved?: boolean;
   defaultCommentsOpen?: boolean;
+  isFocusedView?: boolean;
+  onCloseFocusedView?: () => void;
   isHighlighted?: boolean;
   highlightCommentId?: string | null;
   isOwnedAnonymous?: boolean;
@@ -145,6 +151,8 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   isLiked,
   isSaved = false,
   defaultCommentsOpen = false,
+  isFocusedView = false,
+  onCloseFocusedView,
   isHighlighted = false,
   highlightCommentId = null,
   isOwnedAnonymous = false,
@@ -159,6 +167,8 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   onAnonymousCommentTracked,
   onOpenPost,
 }) => {
+  const [focusedOpen, setFocusedOpen] = useState(false);
+  const activeFocused = Boolean(isFocusedView || focusedOpen);
   const targetCollection = kind === 'ordinary' ? 'posts' : 'anonymousPosts';
 
   const { user: authUser, profile: viewerProfile } = useFirebase();
@@ -383,6 +393,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   );
   const commentsOpen =
     commentsManualOpen ?? Boolean(defaultCommentsOpen || highlightCommentId);
+  const effectiveCommentsOpen = activeFocused || commentsOpen;
   const [commentsLoading, setCommentsLoading] = useState(
     () =>
       Boolean(
@@ -654,8 +665,17 @@ const PostCardComponent: React.FC<PostCardProps> = ({
     ? getAnonymousBackgroundTheme((post as AnonymousPost).backgroundStyle)
     : null;
 
+  const bodyPreview = useMemo(
+    () =>
+      buildPostTextPreview(
+        post.body,
+        isStyledOrdinaryText || isStyledAnonText ? 'styled' : 'standard'
+      ),
+    [post.body, isStyledOrdinaryText, isStyledAnonText]
+  );
+
   useEffect(() => {
-    if (!commentsOpen || !viewerUid) {
+    if (!effectiveCommentsOpen || !viewerUid) {
       return;
     }
     let active = true;
@@ -669,10 +689,10 @@ const PostCardComponent: React.FC<PostCardProps> = ({
     return () => {
       active = false;
     };
-  }, [kind, commentsOpen, viewerUid]);
+  }, [kind, effectiveCommentsOpen, viewerUid]);
 
   useEffect(() => {
-    if (!commentsOpen || commentsLoaded) return;
+    if (!effectiveCommentsOpen || commentsLoaded) return;
     let active = true;
     fetchCommentsPageForPost(targetCollection, post.id, { pageSize: 15 })
       .then((page) => {
@@ -694,7 +714,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
     return () => {
       active = false;
     };
-  }, [commentsOpen, commentsLoaded, targetCollection, post.id]);
+  }, [effectiveCommentsOpen, commentsLoaded, targetCollection, post.id]);
 
   useEffect(() => {
     if (!isHighlighted && !highlightCommentId) return;
@@ -767,6 +787,21 @@ const PostCardComponent: React.FC<PostCardProps> = ({
     if (next && !commentsLoaded) {
       void loadComments();
     }
+  };
+
+  const handleOpenFocusedView = () => {
+    if (!commentsLoaded && !commentsLoading) {
+      setCommentsLoading(true);
+    }
+    setFocusedOpen(true);
+  };
+
+  const handleCloseFocusedView = () => {
+    if (isFocusedView && onCloseFocusedView) {
+      onCloseFocusedView();
+      return;
+    }
+    setFocusedOpen(false);
   };
 
   const handleToggleLike = () => {
@@ -1361,17 +1396,26 @@ const PostCardComponent: React.FC<PostCardProps> = ({
     }
   }
 
-  return (
-    <article
-      ref={articleRef}
-      id={`post-${post.id}`}
-      className={`min-w-0 max-w-full overflow-hidden rounded-2xl border bg-white p-4 shadow-xs transition-colors sm:p-5 dark:bg-slate-900 ${
-        isHighlighted && !highlightCommentId
-          ? 'border-[#1E88E5] ring-2 ring-[#1E88E5]/25'
-          : 'border-slate-200 dark:border-slate-800'
-      }`}
-      data-testid={`post-card-${post.id}`}
-    >
+  const renderPostSurface = (focused: boolean) => {
+    const showTruncatedPreview = !focused && bodyPreview.isTruncated;
+    const displayBodyText = showTruncatedPreview
+      ? bodyPreview.previewText
+      : bodyPreview.fullText;
+    const showSeeMoreTrigger = showTruncatedPreview;
+    const showSeeLessTrigger = focused && bodyPreview.isTruncated;
+    const showCommentsSection = focused || commentsOpen;
+
+    return (
+      <article
+        ref={focused ? undefined : articleRef}
+        id={focused || !activeFocused ? `post-${post.id}` : undefined}
+        className={`min-w-0 max-w-full overflow-hidden rounded-2xl border bg-white p-4 shadow-xs transition-colors sm:p-5 dark:bg-slate-900 ${
+          isHighlighted && !highlightCommentId
+            ? 'border-[#1E88E5] ring-2 ring-[#1E88E5]/25'
+            : 'border-slate-200 dark:border-slate-800'
+        }`}
+        data-testid={focused ? `focused-post-card-${post.id}` : `post-card-${post.id}`}
+      >
       {/* Header Row: Author / Anonymous Identity + Category + Timestamp */}
       <div className="flex items-start justify-between gap-3">
         {kind === 'ordinary' ? (
@@ -1619,10 +1663,27 @@ const PostCardComponent: React.FC<PostCardProps> = ({
               )}
               {post.body.trim().length > 0 && (
                 <LinkifiedText
-                  text={post.body}
+                  text={displayBodyText}
                   tone={ordinaryTextTheme.isDark ? 'on-dark' : 'on-light-card'}
                   className={`overflow-wrap-anywhere max-w-full whitespace-pre-wrap text-base font-semibold leading-relaxed sm:text-lg ${ordinaryTextTheme.textColorClass}`}
                 />
+              )}
+              {(showSeeMoreTrigger || showSeeLessTrigger) && (
+                <button
+                  type="button"
+                  onClick={
+                    showSeeMoreTrigger
+                      ? handleOpenFocusedView
+                      : handleCloseFocusedView
+                  }
+                  className={`mt-3 inline-flex min-h-[36px] items-center rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
+                    ordinaryTextTheme.isDark
+                      ? 'border-white/30 bg-white/15 text-white hover:bg-white/25'
+                      : 'border-[#0B1A2E]/20 bg-[#0B1A2E]/10 text-[#0B1A2E] hover:bg-[#0B1A2E]/15'
+                  }`}
+                >
+                  {showSeeMoreTrigger ? 'See More' : 'See Less'}
+                </button>
               )}
             </div>
           ) : (
@@ -1633,10 +1694,25 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                 </h2>
               )}
               {post.body.trim().length > 0 && (
-                <LinkifiedText
-                  text={post.body}
-                  className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
-                />
+                <div>
+                  <LinkifiedText
+                    text={displayBodyText}
+                    className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+                  />
+                  {(showSeeMoreTrigger || showSeeLessTrigger) && (
+                    <button
+                      type="button"
+                      onClick={
+                        showSeeMoreTrigger
+                          ? handleOpenFocusedView
+                          : handleCloseFocusedView
+                      }
+                      className="mt-1 inline-flex min-h-[32px] items-center text-xs font-bold text-[#1565C0] hover:underline dark:text-sky-400"
+                    >
+                      {showSeeMoreTrigger ? 'See More' : 'See Less'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )
@@ -1651,10 +1727,25 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                   </h2>
                 )}
                 {post.body.trim().length > 0 && (
-                  <LinkifiedText
-                    text={post.body}
-                    className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
-                  />
+                  <div>
+                    <LinkifiedText
+                      text={displayBodyText}
+                      className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+                    />
+                    {(showSeeMoreTrigger || showSeeLessTrigger) && (
+                      <button
+                        type="button"
+                        onClick={
+                          showSeeMoreTrigger
+                            ? handleOpenFocusedView
+                            : handleCloseFocusedView
+                        }
+                        className="mt-1 inline-flex min-h-[32px] items-center text-xs font-bold text-[#1565C0] hover:underline dark:text-sky-400"
+                      >
+                        {showSeeMoreTrigger ? 'See More' : 'See Less'}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             ) : null}
@@ -1678,10 +1769,25 @@ const PostCardComponent: React.FC<PostCardProps> = ({
         /* Anonymous Photo Post: Shared Caption ABOVE Photos, Zero Coloured Backgrounds */
         <div className="mt-3 space-y-3" data-testid="anon-photo-post-body">
           {post.body.trim().length > 0 && (
-            <LinkifiedText
-              text={post.body}
-              className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
-            />
+            <div>
+              <LinkifiedText
+                text={displayBodyText}
+                className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+              />
+              {(showSeeMoreTrigger || showSeeLessTrigger) && (
+                <button
+                  type="button"
+                  onClick={
+                    showSeeMoreTrigger
+                      ? handleOpenFocusedView
+                      : handleCloseFocusedView
+                  }
+                  className="mt-1 inline-flex min-h-[32px] items-center text-xs font-bold text-[#1565C0] hover:underline dark:text-sky-400"
+                >
+                  {showSeeMoreTrigger ? 'See More' : 'See Less'}
+                </button>
+              )}
+            </div>
           )}
           {gridItems.length > 0 && (
             <SquareImageGrid
@@ -1701,24 +1807,56 @@ const PostCardComponent: React.FC<PostCardProps> = ({
       ) : isStyledAnonText && anonTheme ? (
         /* Anonymous Text-Only Post with Styled Background */
         <div
-          className="mt-3.5 flex min-h-[168px] items-center justify-center rounded-xl p-6 text-center"
+          className="mt-3.5 flex min-h-[168px] flex-col items-center justify-center rounded-xl p-6 text-center"
           style={{ background: anonTheme.backgroundCss }}
           data-testid={`anon-styled-card-${anonTheme.id}`}
         >
           <LinkifiedText
-            text={post.body}
+            text={displayBodyText}
             tone={anonTheme.isDark ? 'on-dark' : 'on-light-card'}
             className={`overflow-wrap-anywhere max-w-full whitespace-pre-wrap text-base font-semibold leading-relaxed sm:text-lg ${anonTheme.textColorClass}`}
           />
+          {(showSeeMoreTrigger || showSeeLessTrigger) && (
+            <button
+              type="button"
+              onClick={
+                showSeeMoreTrigger
+                  ? handleOpenFocusedView
+                  : handleCloseFocusedView
+              }
+              className={`mt-3 inline-flex min-h-[36px] items-center rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
+                anonTheme.isDark
+                  ? 'border-white/30 bg-white/15 text-white hover:bg-white/25'
+                  : 'border-[#0B1A2E]/20 bg-[#0B1A2E]/10 text-[#0B1A2E] hover:bg-[#0B1A2E]/15'
+              }`}
+            >
+              {showSeeMoreTrigger ? 'See More' : 'See Less'}
+            </button>
+          )}
         </div>
       ) : (
         /* Anonymous Text-Only Post (Plain / Default) */
         <div className="mt-3 space-y-1.5">
           {post.body.trim().length > 0 && (
-            <LinkifiedText
-              text={post.body}
-              className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
-            />
+            <div>
+              <LinkifiedText
+                text={displayBodyText}
+                className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+              />
+              {(showSeeMoreTrigger || showSeeLessTrigger) && (
+                <button
+                  type="button"
+                  onClick={
+                    showSeeMoreTrigger
+                      ? handleOpenFocusedView
+                      : handleCloseFocusedView
+                  }
+                  className="mt-1 inline-flex min-h-[32px] items-center text-xs font-bold text-[#1565C0] hover:underline dark:text-sky-400"
+                >
+                  {showSeeMoreTrigger ? 'See More' : 'See Less'}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -1794,23 +1932,31 @@ const PostCardComponent: React.FC<PostCardProps> = ({
             <span>{likedState ? 'Liked' : 'Like'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleToggleComments}
-            aria-expanded={commentsOpen}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-[#0B1A2E] sm:px-3 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-          >
-            <MessageCircle className="h-4 w-4" aria-hidden="true" />
-            <span className="tabular-nums">{commentsCount}</span>
-            <span>Comments</span>
-            {commentsOpen ? (
-              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
+          {!focused ? (
+            <button
+              type="button"
+              onClick={handleToggleComments}
+              aria-expanded={showCommentsSection}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-[#0B1A2E] sm:px-3 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+            >
+              <MessageCircle className="h-4 w-4" aria-hidden="true" />
+              <span className="tabular-nums">{commentsCount}</span>
+              <span>Comments</span>
+              {showCommentsSection ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          ) : (
+            <span className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-[#0B1A2E] dark:bg-slate-800 dark:text-slate-100">
+              <MessageCircle className="h-4 w-4 text-[#1E88E5] dark:text-sky-400" aria-hidden="true" />
+              <span className="tabular-nums">{commentsCount}</span>
+              <span>Comments</span>
+            </span>
+          )}
 
-          {onOpenPost && (
+          {!focused && onOpenPost && (
             <button
               type="button"
               onClick={() => onOpenPost(post.id)}
@@ -1823,7 +1969,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
       </div>
 
       {/* Expandable Comments & Nested Replies Drawer */}
-      {commentsOpen && (
+      {showCommentsSection && (
         <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-slate-800">
           {/* Add Top-Level Comment */}
           <div className="flex items-start gap-2">
@@ -1895,7 +2041,11 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                 return (
                   <div
                     key={comment.id}
-                    id={`comment-${comment.id}`}
+                    id={
+                      focused || !activeFocused
+                        ? `comment-${comment.id}`
+                        : undefined
+                    }
                     className={`rounded-xl border p-3 transition-colors ${
                       isCommentHighlighted
                         ? 'border-[#1E88E5] bg-[#1E88E5]/5 ring-2 ring-[#1E88E5]/20 dark:bg-sky-950/30'
@@ -2151,7 +2301,11 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                             return (
                               <div
                                 key={reply.id}
-                                id={`comment-${reply.id}`}
+                                id={
+                                  focused || !activeFocused
+                                    ? `comment-${reply.id}`
+                                    : undefined
+                                }
                                 className={`rounded-lg p-2.5 transition-colors ${
                                   isReplyHighlighted
                                     ? 'border border-[#1E88E5] bg-[#1E88E5]/5 ring-2 ring-[#1E88E5]/20 dark:bg-sky-950/30'
@@ -2352,6 +2506,33 @@ const PostCardComponent: React.FC<PostCardProps> = ({
         </div>
       )}
 
+      </article>
+    );
+  };
+
+  return (
+    <>
+      {renderPostSurface(Boolean(isFocusedView))}
+
+      {!isFocusedView && focusedOpen && (
+        <FocusedPostModal
+          isOpen={focusedOpen}
+          onClose={handleCloseFocusedView}
+          title={
+            kind === 'anonymous'
+              ? 'Anonymous Post'
+              : 'title' in post && post.title?.trim()
+              ? post.title.trim()
+              : author?.fullName
+              ? `${author.fullName}'s Post`
+              : 'Community Post'
+          }
+          subtitle={`${post.category} · ${formatPostTimestamp(post.createdAt)}`}
+        >
+          {renderPostSurface(true)}
+        </FocusedPostModal>
+      )}
+
       {lightboxIndex !== null && gridItems.length > 0 && (
         <FullScreenImageLightbox
           items={gridItems}
@@ -2362,7 +2543,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
           onClose={() => setLightboxIndex(null)}
         />
       )}
-    </article>
+    </>
   );
 };
 

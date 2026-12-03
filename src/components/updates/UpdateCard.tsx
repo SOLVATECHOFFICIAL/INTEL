@@ -70,11 +70,15 @@ import {
   hasRecordedPostViewLocally,
   resolveActiveViewActor,
 } from '../../utils/postViews';
+import {
+  buildPostTextPreview,
+} from '../../utils/postTruncation';
 import { ProfileBadgesRow, RoleBadge } from '../RoleBadge';
 import { TikTokFollowButton } from '../TikTokFollowButton';
 import { AvatarMedia } from '../media/FirestoreImage';
 import { FullScreenImageLightbox } from '../media/FullScreenImageLightbox';
 import { SquareImageGrid } from '../media/SquareImageGrid';
+import { FocusedPostModal } from '../shared/FocusedPostModal';
 import { ShareActionMenu } from '../shared/ShareActionMenu';
 import { LinkifiedText } from '../shared/LinkifiedText';
 import { useLiveUserPresence } from '../../hooks/useLiveUserPresence';
@@ -109,6 +113,8 @@ export interface UpdateCardProps {
   isLiked: boolean;
   isSaved?: boolean;
   defaultCommentsOpen?: boolean;
+  isFocusedView?: boolean;
+  onCloseFocusedView?: () => void;
   isHighlighted?: boolean;
   highlightCommentId?: string | null;
   onEditUpdate?: (update: AdminUpdate) => void;
@@ -129,6 +135,8 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
   isLiked,
   isSaved = false,
   defaultCommentsOpen = false,
+  isFocusedView = false,
+  onCloseFocusedView,
   isHighlighted = false,
   highlightCommentId = null,
   onEditUpdate,
@@ -139,6 +147,8 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
   onRequireAuth,
   returnRoute = 'updates',
 }) => {
+  const [focusedOpen, setFocusedOpen] = useState(false);
+  const activeFocused = Boolean(isFocusedView || focusedOpen);
   const { profile: viewerProfile } = useFirebase();
   const isSupremeAdmin = viewerTier === 'supreme_admin' && !viewerSuspended;
   const isModerator = viewerTier === 'moderator' && !viewerSuspended;
@@ -173,6 +183,10 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
     format === 'photo'
       ? mediaMetaToGridItems(update.mediaItems)
       : [];
+  const bodyPreview = buildPostTextPreview(
+    update.body,
+    textTheme ? 'styled' : 'standard'
+  );
 
   const viewerKey = viewerUid ?? 'guest';
 
@@ -241,6 +255,7 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
   const [commentsOpen, setCommentsOpen] = useState(
     Boolean(defaultCommentsOpen || highlightCommentId)
   );
+  const effectiveCommentsOpen = activeFocused || commentsOpen;
   const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [comments, setComments] = useState<CommentWithAuthor[]>([]);
@@ -420,7 +435,7 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
   }, [menuOpen]);
 
   useEffect(() => {
-    if (!commentsOpen || !commentsLoaded || !viewerUid) return;
+    if (!effectiveCommentsOpen || !commentsLoaded || !viewerUid) return;
     let active = true;
     fetchViewerLikedPostIds('postComments', viewerUid)
       .then((ids) => {
@@ -430,7 +445,7 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
     return () => {
       active = false;
     };
-  }, [commentsOpen, commentsLoaded, viewerUid]);
+  }, [effectiveCommentsOpen, commentsLoaded, viewerUid]);
 
   const loadComments = async () => {
     setCommentsLoading(true);
@@ -461,17 +476,21 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
   };
 
   useEffect(() => {
-    const shouldAutoOpen = Boolean(defaultCommentsOpen || highlightCommentId);
+    const shouldAutoOpen = Boolean(
+      activeFocused || defaultCommentsOpen || highlightCommentId
+    );
     if (!shouldAutoOpen) return;
     const timer = window.setTimeout(() => {
-      setCommentsOpen(true);
+      if (defaultCommentsOpen || highlightCommentId) {
+        setCommentsOpen(true);
+      }
       if (!commentsLoaded && !commentsLoading) {
         void loadComments();
       }
     }, 0);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [defaultCommentsOpen, highlightCommentId, update.id]);
+  }, [activeFocused, defaultCommentsOpen, highlightCommentId, update.id]);
 
   useEffect(() => {
     if (!highlightCommentId || !commentsLoaded) return;
@@ -490,6 +509,21 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
     if (next && !commentsLoaded && !commentsLoading) {
       void loadComments();
     }
+  };
+
+  const handleOpenFocusedView = () => {
+    if (!commentsLoaded && !commentsLoading) {
+      setCommentsLoading(true);
+    }
+    setFocusedOpen(true);
+  };
+
+  const handleCloseFocusedView = () => {
+    if (isFocusedView && onCloseFocusedView) {
+      onCloseFocusedView();
+      return;
+    }
+    setFocusedOpen(false);
   };
 
   const handleToggleLike = () => {
@@ -881,17 +915,28 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
   const shareTitle = update.title?.trim() || `Official Update · ${displayAuthorName}`;
   const shareText = update.body.trim().slice(0, 140) || shareTitle;
 
-  return (
-    <article
-      ref={articleRef}
-      id={`update-${update.id}`}
-      data-testid={`update-card-${update.id}`}
-      className={`min-w-0 max-w-full overflow-hidden rounded-2xl border bg-white p-4 shadow-xs transition-colors sm:p-5 dark:bg-slate-900 ${
-        isHighlighted
-          ? 'border-[#1E88E5] ring-2 ring-[#1E88E5]/25'
-          : 'border-slate-200 dark:border-slate-800'
-      }`}
-    >
+  const renderUpdateSurface = (focused: boolean) => {
+    const showTruncatedPreview = !focused && bodyPreview.isTruncated;
+    const displayBodyText = showTruncatedPreview
+      ? bodyPreview.previewText
+      : bodyPreview.fullText;
+    const showSeeMoreTrigger = showTruncatedPreview;
+    const showSeeLessTrigger = focused && bodyPreview.isTruncated;
+    const showCommentsSection = focused || commentsOpen;
+
+    return (
+      <article
+        ref={focused ? undefined : articleRef}
+        id={focused || !activeFocused ? `update-${update.id}` : undefined}
+        data-testid={
+          focused ? `focused-update-card-${update.id}` : `update-card-${update.id}`
+        }
+        className={`min-w-0 max-w-full overflow-hidden rounded-2xl border bg-white p-4 shadow-xs transition-colors sm:p-5 dark:bg-slate-900 ${
+          isHighlighted
+            ? 'border-[#1E88E5] ring-2 ring-[#1E88E5]/25'
+            : 'border-slate-200 dark:border-slate-800'
+        }`}
+      >
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
@@ -1072,10 +1117,25 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
                 </h3>
               )}
               {update.body.trim() && (
-                <LinkifiedText
-                  text={update.body}
-                  className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
-                />
+                <div>
+                  <LinkifiedText
+                    text={displayBodyText}
+                    className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+                  />
+                  {(showSeeMoreTrigger || showSeeLessTrigger) && (
+                    <button
+                      type="button"
+                      onClick={
+                        showSeeMoreTrigger
+                          ? handleOpenFocusedView
+                          : handleCloseFocusedView
+                      }
+                      className="mt-1 inline-flex min-h-[32px] items-center text-xs font-bold text-[#1565C0] hover:underline dark:text-sky-400"
+                    >
+                      {showSeeMoreTrigger ? 'See More' : 'See Less'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -1103,10 +1163,27 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
             </h3>
           )}
           <LinkifiedText
-            text={update.body}
+            text={displayBodyText}
             tone={textTheme.isDark ? 'on-dark' : 'on-light-card'}
             className={`overflow-wrap-anywhere max-w-full whitespace-pre-wrap text-base font-semibold leading-relaxed sm:text-lg ${textTheme.textColorClass}`}
           />
+          {(showSeeMoreTrigger || showSeeLessTrigger) && (
+            <button
+              type="button"
+              onClick={
+                showSeeMoreTrigger
+                  ? handleOpenFocusedView
+                  : handleCloseFocusedView
+              }
+              className={`mt-3 inline-flex min-h-[36px] items-center rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
+                textTheme.isDark
+                  ? 'border-white/30 bg-white/15 text-white hover:bg-white/25'
+                  : 'border-[#0B1A2E]/20 bg-[#0B1A2E]/10 text-[#0B1A2E] hover:bg-[#0B1A2E]/15'
+              }`}
+            >
+              {showSeeMoreTrigger ? 'See More' : 'See Less'}
+            </button>
+          )}
         </div>
       ) : (
         <div className="mt-3 space-y-1.5">
@@ -1115,10 +1192,25 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
               {update.title}
             </h3>
           )}
-          <LinkifiedText
-            text={update.body}
-            className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
-          />
+          <div>
+            <LinkifiedText
+              text={displayBodyText}
+              className="overflow-wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+            />
+            {(showSeeMoreTrigger || showSeeLessTrigger) && (
+              <button
+                type="button"
+                onClick={
+                  showSeeMoreTrigger
+                    ? handleOpenFocusedView
+                    : handleCloseFocusedView
+                }
+                className="mt-1 inline-flex min-h-[32px] items-center text-xs font-bold text-[#1565C0] hover:underline dark:text-sky-400"
+              >
+                {showSeeMoreTrigger ? 'See More' : 'See Less'}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1202,26 +1294,34 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
             <span>{likedState ? 'Liked' : 'Like'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleToggleComments}
-            aria-expanded={commentsOpen}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-[#0B1A2E] dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-          >
-            <MessageCircle className="h-4 w-4" aria-hidden="true" />
-            <span className="tabular-nums">{commentsCount}</span>
-            <span>Comments</span>
-            {commentsOpen ? (
-              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
+          {!focused ? (
+            <button
+              type="button"
+              onClick={handleToggleComments}
+              aria-expanded={showCommentsSection}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-[#0B1A2E] dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+            >
+              <MessageCircle className="h-4 w-4" aria-hidden="true" />
+              <span className="tabular-nums">{commentsCount}</span>
+              <span>Comments</span>
+              {showCommentsSection ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          ) : (
+            <span className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-[#0B1A2E] dark:bg-slate-800 dark:text-slate-100">
+              <MessageCircle className="h-4 w-4 text-[#1E88E5] dark:text-sky-400" aria-hidden="true" />
+              <span className="tabular-nums">{commentsCount}</span>
+              <span>Comments</span>
+            </span>
+          )}
         </div>
       </div>
 
       {/* Expandable Comments Section */}
-      {commentsOpen && (
+      {showCommentsSection && (
         <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-slate-800">
           <div className="flex items-start gap-2">
             <input
@@ -1279,7 +1379,11 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
                 return (
                   <div
                     key={postCmt.id}
-                    id={`comment-${postCmt.id}`}
+                    id={
+                      focused || !activeFocused
+                        ? `comment-${postCmt.id}`
+                        : undefined
+                    }
                     className={`rounded-xl border p-3 ${
                       highlightCommentId === postCmt.id
                         ? 'border-[#1E88E5] bg-[#1E88E5]/5 ring-2 ring-[#1E88E5]/20 dark:bg-sky-950/30'
@@ -1509,7 +1613,11 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
                             return (
                               <div
                                 key={replyCmt.id}
-                                id={`comment-${replyCmt.id}`}
+                                id={
+                                  focused || !activeFocused
+                                    ? `comment-${replyCmt.id}`
+                                    : undefined
+                                }
                                 className="rounded-lg bg-white p-2.5 dark:bg-slate-900/90"
                               >
                                 <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1633,6 +1741,25 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
         </div>
       )}
 
+      </article>
+    );
+  };
+
+  return (
+    <>
+      {renderUpdateSurface(Boolean(isFocusedView))}
+
+      {!isFocusedView && focusedOpen && (
+        <FocusedPostModal
+          isOpen={focusedOpen}
+          onClose={handleCloseFocusedView}
+          title={update.title?.trim() || 'Official Update'}
+          subtitle={`${CATEGORY_LABELS[update.category] ?? update.category} · ${formatUpdateTimestamp(update.createdAt)}`}
+        >
+          {renderUpdateSurface(true)}
+        </FocusedPostModal>
+      )}
+
       {lightboxIndex !== null && gridItems.length > 0 && (
         <FullScreenImageLightbox
           items={gridItems}
@@ -1643,6 +1770,6 @@ export const UpdateCard: React.FC<UpdateCardProps> = ({
           onClose={() => setLightboxIndex(null)}
         />
       )}
-    </article>
+    </>
   );
 };

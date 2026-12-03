@@ -25,6 +25,7 @@ import {
 import type { GridPhotoItem } from '../../utils/mediaGrid';
 import { LinkifiedText } from '../shared/LinkifiedText';
 import { FirestoreImage } from './FirestoreImage';
+import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 
 interface FullScreenImageLightboxProps {
   items: GridPhotoItem[];
@@ -144,15 +145,8 @@ export const FullScreenImageLightbox: React.FC<
     });
   }, []);
 
-  // Preserve underlying scroll position cleanly on mobile & desktop
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, []);
+  // Preserve underlying scroll position cleanly across nested overlays
+  useBodyScrollLock(true);
 
   // Preload & pre-decode adjacent slides cleanly so Next/Prev switches are instantaneous
   useEffect(() => {
@@ -324,7 +318,7 @@ export const FullScreenImageLightbox: React.FC<
       role="dialog"
       aria-modal="true"
       aria-label="Full-screen image viewer"
-      className={`fixed inset-0 z-50 flex flex-col bg-[#060F1C]/95 text-white backdrop-blur-sm transition-opacity duration-150 ${
+      className={`fixed inset-0 z-[80] flex flex-col bg-[#060F1C]/95 text-white backdrop-blur-sm transition-opacity duration-150 ${
         isEntered && !isClosing ? 'opacity-100' : 'opacity-0'
       }`}
       data-testid="fullscreen-lightbox"
