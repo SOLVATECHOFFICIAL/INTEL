@@ -1255,6 +1255,11 @@ test('Verified and unverified users across all badge tiers can update profile pi
     rulesText.indexOf('match /users/{userId}'),
     rulesText.indexOf('match /privateUserData/{userId}')
   );
+  const usersCreateBlock = usersBlock.slice(
+    usersBlock.indexOf('allow create:'),
+    usersBlock.indexOf('allow update:')
+  );
+  assert.doesNotMatch(usersCreateBlock, /isNewRegistrationsOpen/);
   assert.match(
     usersBlock,
     /isActiveSignedInUser\(\) &&\s*isOwnerOf\(userId\) &&[\s\S]*affectedKeys\(\)\.hasOnly\(\[\s*'photoUrl', 'coverUrl', 'photoImageId', 'coverImageId', 'updatedAt'\s*\]\)/

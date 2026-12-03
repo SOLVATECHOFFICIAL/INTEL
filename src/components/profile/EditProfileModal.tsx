@@ -46,7 +46,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const mediaUploadersRef = useRef<ProfileMediaUploadersHandle | null>(null);
   const currentUsername = profile?.username ?? '';
 
-  const [fullName, setFullName] = useState(profile?.fullName ?? '');
+  const [fullName, setFullName] = useState(
+    profile?.fullName ?? user?.displayName ?? ''
+  );
   const [username, setUsername] = useState(profile?.username ?? '');
   const [bio, setBio] = useState(profile?.bio ?? '');
   const [department, setDepartment] = useState(profile?.department ?? '');
@@ -176,13 +178,13 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     setErrors({});
     setSaving(true);
     try {
-      await mediaUploadersRef.current?.flushPendingMedia();
       const result = await updateMemberAccountProfileAndUsername(
         uid,
         currentUsername,
         payload,
         authEmail
       );
+      await mediaUploadersRef.current?.flushPendingMedia();
       await onRefreshAccount();
       onSaved(result.updatedUsername);
     } catch (error) {
@@ -250,28 +252,26 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
             </div>
           )}
 
-          {profile && (
-            <ProfileMediaUploaders
-              ref={mediaUploadersRef}
-              uid={uid}
-              username={currentUsername || undefined}
-              fullName={fullName || profile.fullName || 'LASUED Member'}
-              currentPhotoImageId={profile.photoImageId}
-              currentPhotoUrl={profile.photoUrl}
-              currentCoverImageId={profile.coverImageId}
-              currentCoverUrl={profile.coverUrl}
-              isSuspended={isSuspended}
-              onUpdated={onRefreshAccount}
-              onStatus={(msg) => {
-                setErrorMessage(null);
-                setStatusMessage(msg);
-              }}
-              onError={(msg) => {
-                setStatusMessage(null);
-                setErrorMessage(msg);
-              }}
-            />
-          )}
+          <ProfileMediaUploaders
+            ref={mediaUploadersRef}
+            uid={uid}
+            username={currentUsername || undefined}
+            fullName={fullName || profile?.fullName || 'LASUED Member'}
+            currentPhotoImageId={profile?.photoImageId}
+            currentPhotoUrl={profile?.photoUrl}
+            currentCoverImageId={profile?.coverImageId}
+            currentCoverUrl={profile?.coverUrl}
+            isSuspended={isSuspended}
+            onUpdated={onRefreshAccount}
+            onStatus={(msg) => {
+              setErrorMessage(null);
+              setStatusMessage(msg);
+            }}
+            onError={(msg) => {
+              setStatusMessage(null);
+              setErrorMessage(msg);
+            }}
+          />
 
           <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -362,12 +362,11 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   htmlFor="modal-department"
                   className="block text-sm font-medium text-[#0B1A2E] dark:text-slate-200"
                 >
-                  Department <span className="text-red-600 dark:text-red-400">*</span>
+                  Department (optional)
                 </label>
                 <input
                   id="modal-department"
                   type="text"
-                  required
                   disabled={isSuspended}
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
@@ -408,17 +407,20 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   htmlFor="modal-level"
                   className="block text-sm font-medium text-[#0B1A2E] dark:text-slate-200"
                 >
-                  Level / Campus Status <span className="text-red-600 dark:text-red-400">*</span>
+                  Level / Campus Status (optional)
                 </label>
                 <select
                   id="modal-level"
-                  required
                   disabled={isSuspended}
                   value={level}
                   onChange={(e) => setLevel(e.target.value)}
                   className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:focus:border-sky-500"
                 >
                   <option value="">Select level or status</option>
+                  {level &&
+                    !(CAMPUS_STATUS_OPTIONS as readonly string[]).includes(level) && (
+                      <option value={level}>{level}</option>
+                    )}
                   {CAMPUS_STATUS_OPTIONS.map((item) => (
                     <option key={item} value={item}>
                       {item}
@@ -445,6 +447,10 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:focus:border-sky-500"
                 >
                   <option value="">Select category (optional)</option>
+                  {accountCategory &&
+                    !(ACCOUNT_CATEGORY_OPTIONS as readonly string[]).includes(
+                      accountCategory
+                    ) && <option value={accountCategory}>{accountCategory}</option>}
                   {ACCOUNT_CATEGORY_OPTIONS.map((item) => (
                     <option key={item} value={item}>
                       {item}
@@ -464,12 +470,11 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 htmlFor="modal-whatsapp"
                 className="block text-sm font-medium text-[#0B1A2E] dark:text-slate-200"
               >
-                WhatsApp Number <span className="text-red-600 dark:text-red-400">*</span>
+                WhatsApp Number (optional)
               </label>
               <input
                 id="modal-whatsapp"
                 type="tel"
-                required
                 disabled={isSuspended}
                 value={publicWhatsapp}
                 onChange={(e) => setPublicWhatsapp(e.target.value)}
@@ -482,6 +487,15 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 </p>
               )}
             </div>
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-200"
+              >
+                {errorMessage}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
               <button

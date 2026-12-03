@@ -110,13 +110,28 @@ test('validateProfileSettingsForm validates username, bio, department, faculty, 
     {}
   );
 
+  assert.deepEqual(
+    validateProfileSettingsForm({
+      fullName: 'Campus Member',
+      username: 'campus_member',
+      bio: '',
+      department: '',
+      faculty: '',
+      level: '',
+      accountCategory: '',
+      publicWhatsapp: '',
+      showWhatsappPublicly: true,
+    }),
+    {}
+  );
+
   const invalid = validateProfileSettingsForm({
     fullName: 'A',
     username: 'owner',
     bio: 'a'.repeat(501),
-    department: '',
+    department: 'd'.repeat(121),
     faculty: 'f'.repeat(121),
-    level: '',
+    level: 'l'.repeat(33),
     accountCategory: 'c'.repeat(65),
     publicWhatsapp: '12',
     photoUrl: 'data:image/png;base64,AAA',

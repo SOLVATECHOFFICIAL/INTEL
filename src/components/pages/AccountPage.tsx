@@ -734,9 +734,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           {/* PROFILE INFORMATION */}
           {activeTab === 'profile' && (
             <ProfileInformationForm
-              key={`${user.uid}:${profile?.username ?? ''}:${profile?.fullName ?? ''}:${profile?.bio ?? ''}:${profile?.department ?? ''}:${profile?.faculty ?? ''}:${profile?.level ?? ''}:${profile?.accountCategory ?? ''}:${profile?.publicWhatsapp ?? ''}:${profile?.showWhatsappPublicly ?? true}:${profile?.photoImageId ?? ''}:${profile?.coverImageId ?? ''}`}
+              key={user.uid}
               uid={user.uid}
-              hasInitializedProfile={Boolean(profile)}
               authEmail={user.email || ''}
               currentUsername={profile?.username ?? ''}
               currentPhotoImageId={profile?.photoImageId}
@@ -1505,7 +1504,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
 
 interface ProfileInformationFormProps {
   uid: string;
-  hasInitializedProfile: boolean;
   authEmail: string;
   currentUsername: string;
   currentPhotoImageId?: string;
@@ -1519,7 +1517,6 @@ interface ProfileInformationFormProps {
 
 const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
   uid,
-  hasInitializedProfile,
   authEmail,
   currentUsername,
   currentPhotoImageId,
@@ -1548,14 +1545,37 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
   const { user: activeAuthUser } = useFirebase();
   const allowReservedUsername = isDesignatedSupremeAdminUser(activeAuthUser);
   const mediaUploadersRef = React.useRef<ProfileMediaUploadersHandle | null>(null);
+  const prevInitialRef = React.useRef(initialValues);
 
   const [profileErrors, setProfileErrors] =
     useState<ProfileSettingsValidationErrors>({});
+  const [inlineFeedback, setInlineFeedback] = useState<{
+    type: 'error' | 'status';
+    message: string;
+  } | null>(null);
   const [usernameStatus, setUsernameStatus] = useState<{
     state: 'idle' | 'checking' | 'available' | 'taken';
     message?: string;
   }>({ state: 'idle' });
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  useEffect(() => {
+    const prev = prevInitialRef.current;
+    prevInitialRef.current = initialValues;
+    if (isSavingProfile) return;
+    if (initialValues.fullName !== prev.fullName) setEditFullName(initialValues.fullName);
+    if (initialValues.username !== prev.username) setEditUsername(initialValues.username);
+    if (initialValues.bio !== prev.bio) setEditBio(initialValues.bio);
+    if (initialValues.department !== prev.department) setEditDepartment(initialValues.department);
+    if (initialValues.faculty !== prev.faculty) setEditFaculty(initialValues.faculty);
+    if (initialValues.level !== prev.level) setEditLevel(initialValues.level);
+    if (initialValues.accountCategory !== prev.accountCategory) {
+      setEditAccountCategory(initialValues.accountCategory);
+    }
+    if (initialValues.publicWhatsapp !== prev.publicWhatsapp) {
+      setEditWhatsapp(initialValues.publicWhatsapp);
+    }
+  }, [initialValues, isSavingProfile]);
 
   useEffect(() => {
     const candidate = normalizeUsername(editUsername);
@@ -1655,35 +1675,37 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
     const firstValidationError = Object.values(validationErrors)[0];
     if (firstValidationError) {
       setProfileErrors(validationErrors);
+      setInlineFeedback({ type: 'error', message: firstValidationError });
       onError(firstValidationError);
       return;
     }
 
     setProfileErrors({});
+    setInlineFeedback(null);
     setIsSavingProfile(true);
     try {
-      await mediaUploadersRef.current?.flushPendingMedia();
       const result = await updateMemberAccountProfileAndUsername(
         uid,
         currentUsername,
         payload,
         authEmail
       );
+      await mediaUploadersRef.current?.flushPendingMedia();
       await onRefreshAccount();
-      onStatus(
-        !currentUsername
-          ? `Your member profile (@${result.updatedUsername}) has been initialized and saved.`
-          : result.updatedUsername !== currentUsername
-          ? `Profile updated. Your public profile URL now uses @${result.updatedUsername}, and your previous handle redirects cleanly.`
-          : 'Your profile details have been updated.'
-      );
+      const successText = !currentUsername
+        ? `Your member profile (@${result.updatedUsername}) has been saved.`
+        : result.updatedUsername !== currentUsername
+        ? `Profile updated. Your public profile URL now uses @${result.updatedUsername}, and your previous handle redirects cleanly.`
+        : 'Your profile details have been updated.';
+      setInlineFeedback({ type: 'status', message: successText });
+      onStatus(successText);
     } catch (error) {
-      onError(
-        formatFirestoreOrAppError(
-          error,
-          'Unable to update your profile settings right now.'
-        )
+      const msg = formatFirestoreOrAppError(
+        error,
+        'Unable to update your profile settings right now.'
       );
+      setInlineFeedback({ type: 'error', message: msg });
+      onError(msg);
     } finally {
       setIsSavingProfile(false);
     }
@@ -1700,26 +1722,26 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
         </p>
       </div>
 
-      {hasInitializedProfile ? (
-        <ProfileMediaUploaders
-          ref={mediaUploadersRef}
-          uid={uid}
-          username={currentUsername || undefined}
-          fullName={editFullName || 'LASUED Member'}
-          currentPhotoImageId={currentPhotoImageId}
-          currentPhotoUrl={initialValues.photoUrl}
-          currentCoverImageId={currentCoverImageId}
-          currentCoverUrl={initialValues.coverUrl}
-          isSuspended={isSuspended}
-          onUpdated={onRefreshAccount}
-          onStatus={onStatus}
-          onError={onError}
-        />
-      ) : (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-          Save your profile details below first before uploading a photo or cover banner.
-        </div>
-      )}
+      <ProfileMediaUploaders
+        ref={mediaUploadersRef}
+        uid={uid}
+        username={currentUsername || undefined}
+        fullName={editFullName || 'LASUED Member'}
+        currentPhotoImageId={currentPhotoImageId}
+        currentPhotoUrl={initialValues.photoUrl}
+        currentCoverImageId={currentCoverImageId}
+        currentCoverUrl={initialValues.coverUrl}
+        isSuspended={isSuspended}
+        onUpdated={onRefreshAccount}
+        onStatus={(msg) => {
+          setInlineFeedback({ type: 'status', message: msg });
+          onStatus(msg);
+        }}
+        onError={(msg) => {
+          setInlineFeedback({ type: 'error', message: msg });
+          onError(msg);
+        }}
+      />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
@@ -1791,12 +1813,11 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
             htmlFor="settings-department"
             className="block text-sm font-medium text-[#0B1A2E] dark:text-slate-200"
           >
-            Department / Unit <span className="text-red-600">*</span>
+            Department / Unit (optional)
           </label>
           <input
             id="settings-department"
             type="text"
-            required
             disabled={isSuspended}
             value={editDepartment}
             onChange={(e) => setEditDepartment(e.target.value)}
@@ -1837,18 +1858,20 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
             htmlFor="settings-level"
             className="block text-sm font-medium text-[#0B1A2E] dark:text-slate-200"
           >
-            Academic Level / Campus Status{' '}
-            <span className="text-red-600">*</span>
+            Academic Level / Campus Status (optional)
           </label>
           <select
             id="settings-level"
-            required
             disabled={isSuspended}
             value={editLevel}
             onChange={(e) => setEditLevel(e.target.value)}
             className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           >
             <option value="">Select your status or level</option>
+            {editLevel &&
+              !(CAMPUS_STATUS_OPTIONS as readonly string[]).includes(editLevel) && (
+                <option value={editLevel}>{editLevel}</option>
+              )}
             {CAMPUS_STATUS_OPTIONS.map((item) => (
               <option key={item} value={item}>
                 {item}
@@ -1875,6 +1898,10 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
             className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1A2E] focus:border-[#1E88E5] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           >
             <option value="">Select category</option>
+            {editAccountCategory &&
+              !(ACCOUNT_CATEGORY_OPTIONS as readonly string[]).includes(
+                editAccountCategory
+              ) && <option value={editAccountCategory}>{editAccountCategory}</option>}
             {ACCOUNT_CATEGORY_OPTIONS.map((item) => (
               <option key={item} value={item}>
                 {item}
@@ -1894,12 +1921,11 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
           htmlFor="settings-whatsapp"
           className="block text-sm font-medium text-[#0B1A2E] dark:text-slate-200"
         >
-          Public WhatsApp number <span className="text-red-600">*</span>
+          Public WhatsApp number (optional)
         </label>
         <input
           id="settings-whatsapp"
           type="tel"
-          required
           disabled={isSuspended}
           value={editWhatsapp}
           onChange={(e) => setEditWhatsapp(e.target.value)}
@@ -1937,6 +1963,19 @@ const ProfileInformationForm: React.FC<ProfileInformationFormProps> = ({
           <p className="mt-1 text-xs text-red-700 dark:text-red-400">{profileErrors.bio}</p>
         )}
       </div>
+
+      {inlineFeedback && (
+        <div
+          role={inlineFeedback.type === 'error' ? 'alert' : 'status'}
+          className={
+            inlineFeedback.type === 'error'
+              ? 'rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
+              : 'rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200'
+          }
+        >
+          {inlineFeedback.message}
+        </div>
+      )}
 
       <div className="pt-1">
         <button

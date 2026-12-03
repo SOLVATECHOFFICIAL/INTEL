@@ -30,6 +30,7 @@ import {
   writePersistentMediaAsset,
 } from './persistentCache';
 import { notifyProfileUpdated } from './cacheInvalidation';
+import { ensureBaselineMemberProfileDoc } from './firestoreFoundation';
 import { BoundedLruMap, perfMetrics } from '../utils/cacheSync';
 import {
   commitFreshWriteBatchWithRetry,
@@ -840,10 +841,8 @@ export async function saveProfileMediaImage(input: {
     await ensureVerifiedEmailTokenClaim(auth.currentUser);
     const userRef = doc(db, COLLECTION_NAMES.users, input.uid);
     const existingUserSnap = await getDoc(userRef).catch(() => null);
-    if (existingUserSnap && !existingUserSnap.exists()) {
-      throw new Error(
-        'Save your profile details first before uploading a profile or cover photo.'
-      );
+    if (!existingUserSnap || !existingUserSnap.exists()) {
+      await ensureBaselineMemberProfileDoc(input.uid);
     }
     await runWithPermissionRetry(
       () =>
@@ -860,13 +859,6 @@ export async function saveProfileMediaImage(input: {
       }
     );
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message ===
-        'Save your profile details first before uploading a profile or cover photo.'
-    ) {
-      throw error;
-    }
     handleFirestoreError(error, OperationType.WRITE, writePath);
   }
 

@@ -49,12 +49,6 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    function isNewRegistrationsOpen() {
-      return !exists(/databases/$(database)/documents/platformSettings/global) ||
-        !('newRegistrationsOpen' in get(/databases/$(database)/documents/platformSettings/global).data) ||
-        get(/databases/$(database)/documents/platformSettings/global).data.newRegistrationsOpen != false;
-    }
-
     function isAnonymousPostingOpen() {
       return !exists(/databases/$(database)/documents/platformSettings/global) ||
         !('anonymousPostingOpen' in get(/databases/$(database)/documents/platformSettings/global).data) ||
@@ -947,7 +941,7 @@ service cloud.firestore {
         data.width is int && data.width >= 1 && data.width <= 4096 &&
         data.height is int && data.height >= 1 && data.height <= 4096 &&
         data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 250000 &&
-        data.base64Data is string && data.base64Data.size() >= 24 && data.base64Data.size() <= 340000 &&
+        data.base64Data is string && data.base64Data.size() >= 4 && data.base64Data.size() <= 340000 &&
         data.createdAt is timestamp;
     }
 
@@ -1359,7 +1353,6 @@ service cloud.firestore {
         isSupremeAdmin() || (
           isSignedIn() &&
           request.auth.uid == userId &&
-          (isNewRegistrationsOpen() || isDesignatedSupremeAdminEmail()) &&
           isValidPublicUser(incoming(), userId) &&
           (incoming().badge == 'none' || (isDesignatedSupremeAdminEmail() && incoming().badge == 'supreme_admin' && !isUndergroundSupremeAdminEmail())) &&
           incoming().accountStatus == 'active' &&

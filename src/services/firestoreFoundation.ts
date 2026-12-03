@@ -75,6 +75,7 @@ import {
   isFirebaseErrorCode,
   isProfileAccessibleByDirectInteraction,
   isPublicSupremeAdminUser,
+  isReservedUsername,
   isUndergroundSupremeAdminUser,
   normalizeUsername,
   resolveAuthoritativeMappingRole,
@@ -1185,6 +1186,130 @@ export async function ensureDesignatedSupremeAdminAccountState(
   } catch {
     // Non-blocking role & privacy synchronization
   }
+}
+
+export async function ensureBaselineMemberProfileDoc(
+  uid: string
+): Promise<void> {
+  if (!isValidFirestoreId(uid)) {
+    throw new Error('Sign in with a valid account before updating your profile.');
+  }
+  const currentUser = auth.currentUser?.uid === uid ? auth.currentUser : null;
+  if (!currentUser) {
+    throw new Error('Sign in to your account before updating your profile.');
+  }
+
+  const userRef = doc(db, COLLECTION_NAMES.users, uid);
+  const privRef = doc(db, COLLECTION_NAMES.privateUserData, uid);
+  const cleanEmail = (currentUser.email ?? '')
+    .trim()
+    .slice(0, BLUEPRINT_LIMITS.emailMax);
+  const isPublicAdmin = isPublicSupremeAdminUser(currentUser);
+  const isUnderground = isUndergroundSupremeAdminUser(currentUser);
+  const expectedBadge: BadgeType = isPublicAdmin ? 'supreme_admin' : 'none';
+
+  const rawPrefix = (cleanEmail.split('@')[0] ?? 'member')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 14);
+  const uidSuffix =
+    uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'user';
+  let candidateUsername = `${rawPrefix || 'member'}_${uidSuffix}`.slice(0, 32);
+  if (candidateUsername.length < 3 || isReservedUsername(candidateUsername)) {
+    candidateUsername = `member_${uidSuffix}`.slice(0, 32);
+  }
+  const fallbackUsername = `intel_u_${
+    uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) || 'user'
+  }`.slice(0, 32);
+
+  const rawDisplayName = isUnderground
+    ? 'Campus Member'
+    : (currentUser.displayName?.trim() || 'LASUED Member').slice(
+        0,
+        BLUEPRINT_LIMITS.fullNameMax
+      );
+  const safeFullName =
+    rawDisplayName.length >= BLUEPRINT_LIMITS.fullNameMin
+      ? rawDisplayName
+      : 'LASUED Member';
+
+  await ensureVerifiedEmailTokenClaim(currentUser);
+  await runWithPermissionRetry(
+    () =>
+      runTransaction(db, async (tx) => {
+        const usernameRef = doc(db, COLLECTION_NAMES.usernames, candidateUsername);
+        const [freshUserSnap, freshPrivSnap, freshUsernameSnap] =
+          await Promise.all([
+            tx.get(userRef),
+            tx.get(privRef),
+            tx.get(usernameRef),
+          ]);
+        if (freshUserSnap.exists()) {
+          return;
+        }
+
+        const canUseCandidate =
+          !freshUsernameSnap.exists() ||
+          getUsernameReservationOwnerUid(
+            freshUsernameSnap.data() as Partial<UsernameReservation> & {
+              uid?: string;
+            }
+          ) === uid;
+        const finalUsername = canUseCandidate
+          ? candidateUsername
+          : fallbackUsername;
+        const finalUsernameRef = doc(
+          db,
+          COLLECTION_NAMES.usernames,
+          finalUsername
+        );
+        const finalUsernameSnap =
+          finalUsername === candidateUsername
+            ? freshUsernameSnap
+            : await tx.get(finalUsernameRef);
+
+        if (!finalUsernameSnap.exists()) {
+          tx.set(finalUsernameRef, {
+            username: finalUsername,
+            ownerUID: uid,
+            isPrimary: true,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(userRef, {
+          uid,
+          memberId: `LI-${uid.slice(0, 12)}`,
+          fullName: safeFullName,
+          username: finalUsername,
+          showWhatsappPublicly: false,
+          badge: expectedBadge,
+          accountStatus: 'active',
+          isHiddenFromDirectory: isUnderground,
+          followersCount: 0,
+          followingCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (!freshPrivSnap.exists() && cleanEmail.length >= 3) {
+          tx.set(privRef, {
+            uid,
+            authEmail: cleanEmail,
+            ownedUsernames: [finalUsername],
+            notificationPrefs: { ...DEFAULT_NOTIFICATION_PREFS },
+            ...(isUnderground ? { showSupremeAdminBadge: false } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }),
+    {
+      actorUid: uid,
+      refreshToken: () => refreshAuthSessionToken(uid),
+    }
+  );
 }
 
 class DomainValidationError extends Error {

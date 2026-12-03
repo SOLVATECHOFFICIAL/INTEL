@@ -315,8 +315,8 @@ export function validateProfileSettingsForm(
   }
 
   const department = input.department.trim();
-  if (department.length < 2 || department.length > BLUEPRINT_LIMITS.departmentMax) {
-    errors.department = `Department or unit must be between 2 and ${BLUEPRINT_LIMITS.departmentMax} characters.`;
+  if (department.length > BLUEPRINT_LIMITS.departmentMax) {
+    errors.department = `Department or unit must be ${BLUEPRINT_LIMITS.departmentMax} characters or fewer.`;
   }
 
   const faculty = input.faculty.trim();
@@ -325,8 +325,8 @@ export function validateProfileSettingsForm(
   }
 
   const level = input.level.trim();
-  if (level.length < 2 || level.length > BLUEPRINT_LIMITS.levelMax) {
-    errors.level = 'Select your academic level or campus status.';
+  if (level.length > BLUEPRINT_LIMITS.levelMax) {
+    errors.level = `Level or status must be ${BLUEPRINT_LIMITS.levelMax} characters or fewer.`;
   }
 
   const accountCategory = input.accountCategory.trim();
@@ -336,9 +336,6 @@ export function validateProfileSettingsForm(
 
   const whatsapp = input.publicWhatsapp.trim();
   if (whatsapp.length > 0 && !PHONE_PATTERN.test(whatsapp)) {
-    errors.publicWhatsapp =
-      'Enter a valid public WhatsApp number (7–24 characters).';
-  } else if (whatsapp.length === 0 && input.showWhatsappPublicly !== false) {
     errors.publicWhatsapp =
       'Enter a valid public WhatsApp number (7–24 characters).';
   }
