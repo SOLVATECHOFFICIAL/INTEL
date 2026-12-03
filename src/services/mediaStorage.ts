@@ -838,13 +838,20 @@ export async function saveProfileMediaImage(input: {
   const writePath = `${COLLECTION_NAMES.mediaImages}/${newImageId}`;
   try {
     await ensureVerifiedEmailTokenClaim(auth.currentUser);
+    const userRef = doc(db, COLLECTION_NAMES.users, input.uid);
+    const existingUserSnap = await getDoc(userRef).catch(() => null);
+    if (existingUserSnap && !existingUserSnap.exists()) {
+      throw new Error(
+        'Save your profile details first before uploading a profile or cover photo.'
+      );
+    }
     await runWithPermissionRetry(
       () =>
         commitFreshWriteBatchWithRetry(
           () => writeBatch(db),
           (batch) => {
             batch.set(doc(db, COLLECTION_NAMES.mediaImages, newImageId), mediaPayload);
-            batch.update(doc(db, COLLECTION_NAMES.users, input.uid), userUpdate);
+            batch.update(userRef, userUpdate);
           }
         ),
       {
@@ -853,6 +860,13 @@ export async function saveProfileMediaImage(input: {
       }
     );
   } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message ===
+        'Save your profile details first before uploading a profile or cover photo.'
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, writePath);
   }
 

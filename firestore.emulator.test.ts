@@ -1271,3 +1271,135 @@ test('Marketplace rules: Standard Member pending_approval lock, Moderator approv
     })
   );
 });
+
+test('Verified and unverified users can update profile picture, text, and username without badge or email_verified barriers', async () => {
+  const unverifiedMemberDb = ctxFor(UID.member, EMAIL.member, false).firestore();
+  const verifiedMemberDb = ctxFor(UID.verified, EMAIL.verified, true).firestore();
+
+  // Seed a legacy empty-ownerUID username alias belonging to member1 via uid
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('usernames/legacy_member_alias').set({
+      username: 'legacy_member_alias',
+      ownerUID: '',
+      uid: UID.member,
+      isPrimary: false,
+      createdAt: tsFromMs(Date.now() - 100_000),
+    });
+  });
+
+  // 1) Unverified ordinary member (email_verified: false, badge: 'none') uploads avatar + updates users/{uid}
+  const avatarBatch = unverifiedMemberDb.batch();
+  avatarBatch.set(unverifiedMemberDb.doc('mediaImages/avatar_unverified_1'), {
+    id: 'avatar_unverified_1',
+    targetCollection: 'users_avatar',
+    targetId: UID.member,
+    ownerUID: UID.member,
+    mimeType: 'image/webp',
+    width: 480,
+    height: 480,
+    byteSize: 1024,
+    base64Data: VALID_BASE64,
+    createdAt: serverTs(),
+  });
+  avatarBatch.update(unverifiedMemberDb.doc(`users/${UID.member}`), {
+    photoImageId: 'avatar_unverified_1',
+    photoUrl: '',
+    updatedAt: serverTs(),
+  });
+  await assertSucceeds(avatarBatch.commit());
+
+  // 2) Unverified member removes avatar photo safely via deleteField()
+  await assertSucceeds(
+    unverifiedMemberDb.doc(`users/${UID.member}`).update({
+      photoImageId: delField(),
+      photoUrl: '',
+      updatedAt: serverTs(),
+    })
+  );
+  await assertSucceeds(
+    unverifiedMemberDb.doc('mediaImages/avatar_unverified_1').delete()
+  );
+
+  // 3) Unverified member updates profile text + switches username + updates legacy empty-ownerUID username alias
+  await assertSucceeds(
+    unverifiedMemberDb.runTransaction(async (tx) => {
+      tx.set(unverifiedMemberDb.doc('usernames/member_new_handle'), {
+        username: 'member_new_handle',
+        ownerUID: UID.member,
+        isPrimary: true,
+        createdAt: serverTs(),
+      });
+      tx.update(unverifiedMemberDb.doc('usernames/legacy_member_alias'), {
+        ownerUID: UID.member,
+        isPrimary: false,
+        redirectToUsername: 'member_new_handle',
+        updatedAt: serverTs(),
+      });
+      tx.update(unverifiedMemberDb.doc(`users/${UID.member}`), {
+        fullName: 'Updated Unverified Member',
+        username: 'member_new_handle',
+        bio: 'Computer Science student sharing notes.',
+        department: 'Computer Science',
+        faculty: 'Science',
+        level: '300 Level',
+        accountCategory: 'Student',
+        publicWhatsapp: '+2348011122233',
+        showWhatsappPublicly: true,
+        updatedAt: serverTs(),
+      });
+    })
+  );
+
+  // 4) Verified member (email_verified: true, badge: 'verified') uploads cover photo + updates profile text & username
+  const verifiedCoverBatch = verifiedMemberDb.batch();
+  verifiedCoverBatch.set(verifiedMemberDb.doc('mediaImages/cover_verified_1'), {
+    id: 'cover_verified_1',
+    targetCollection: 'users_cover',
+    targetId: UID.verified,
+    ownerUID: UID.verified,
+    mimeType: 'image/jpeg',
+    width: 1200,
+    height: 400,
+    byteSize: 2048,
+    base64Data: VALID_BASE64,
+    createdAt: serverTs(),
+  });
+  verifiedCoverBatch.update(verifiedMemberDb.doc(`users/${UID.verified}`), {
+    coverImageId: 'cover_verified_1',
+    coverUrl: '',
+    updatedAt: serverTs(),
+  });
+  await assertSucceeds(verifiedCoverBatch.commit());
+
+  await assertSucceeds(
+    verifiedMemberDb.runTransaction(async (tx) => {
+      tx.set(verifiedMemberDb.doc('usernames/verified_new_handle'), {
+        username: 'verified_new_handle',
+        ownerUID: UID.verified,
+        isPrimary: true,
+        createdAt: serverTs(),
+      });
+      tx.update(verifiedMemberDb.doc(`users/${UID.verified}`), {
+        fullName: 'Updated Verified Member',
+        username: 'verified_new_handle',
+        bio: 'Verified campus contributor.',
+        updatedAt: serverTs(),
+      });
+    })
+  );
+
+  // 5) Anti-escalation & cross-user isolation remain enforced
+  await assertFails(
+    unverifiedMemberDb.doc(`users/${UID.member}`).update({
+      badge: 'verified',
+      updatedAt: serverTs(),
+    })
+  );
+  await assertFails(
+    unverifiedMemberDb.doc(`users/${UID.verified}`).update({
+      bio: 'Unauthorized overwrite',
+      updatedAt: serverTs(),
+    })
+  );
+});
+

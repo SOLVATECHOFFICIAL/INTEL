@@ -1236,3 +1236,51 @@ test('Universal active-member permissions allow anonymous posting and all intera
   );
   assert.match(savedBlock, /allow create: if isValidId\(savedId\) &&[\s\S]*isActiveSignedInUser\(\)/);
 });
+
+test('Verified and unverified users across all badge tiers can update profile pictures, text, and usernames without email_verified or badge gates', () => {
+  const activeHelperBlock = rulesText.slice(
+    rulesText.indexOf('function isActiveAccount(uid)'),
+    rulesText.indexOf('function isOwnerOf(uid)')
+  );
+  assert.doesNotMatch(activeHelperBlock, /email_verified|isVerifiedEmailUser|badge/);
+
+  const fieldPatchBlock = rulesText.slice(
+    rulesText.indexOf('function isValidUserProfileFieldPatch(data, prev)'),
+    rulesText.indexOf('function isValidPrivateUser(data, userId)')
+  );
+  assert.doesNotMatch(fieldPatchBlock, /email_verified|isVerifiedEmailUser|isVerifiedMember/);
+  assert.match(fieldPatchBlock, /isEffectiveUsernameOwner\(getAfter\(\/databases\/\$\(database\)\/documents\/usernames\/\$\(data\.username\)\)\.data, request\.auth\.uid\)/);
+
+  const usersBlock = rulesText.slice(
+    rulesText.indexOf('match /users/{userId}'),
+    rulesText.indexOf('match /privateUserData/{userId}')
+  );
+  assert.match(
+    usersBlock,
+    /isActiveSignedInUser\(\) &&\s*isOwnerOf\(userId\) &&[\s\S]*affectedKeys\(\)\.hasOnly\(\[\s*'photoUrl', 'coverUrl', 'photoImageId', 'coverImageId', 'updatedAt'\s*\]\)/
+  );
+  assert.match(
+    usersBlock,
+    /isActiveSignedInUser\(\) &&\s*isOwnerOf\(userId\) &&\s*isValidUserProfileFieldPatch\(incoming\(\), existing\(\)\)/
+  );
+
+  const mediaBlock = rulesText.slice(
+    rulesText.indexOf('match /mediaImages/{imageId}'),
+    rulesText.indexOf('match /savedPosts/{savedId}')
+  );
+  assert.match(
+    mediaBlock,
+    /isActiveSignedInUser\(\) &&\s*isValidMediaImage\(incoming\(\), imageId\) &&[\s\S]*incoming\(\)\.targetCollection in \['users_avatar', 'users_cover'\] &&\s*incoming\(\)\.targetId == request\.auth\.uid/
+  );
+  assert.doesNotMatch(mediaBlock, /email_verified|isVerifiedMember/);
+
+  const usernamesBlock = rulesText.slice(
+    rulesText.indexOf('match /usernames/{username}'),
+    rulesText.indexOf('match /posts/{postId}')
+  );
+  assert.match(usernamesBlock, /allow create:[\s\S]*isSignedIn\(\)/);
+  assert.match(usernamesBlock, /isEffectiveUsernameOwner\(existing\(\), request\.auth\.uid\)/);
+  assert.match(usernamesBlock, /existing\(\)\.ownerUID == ''/);
+  assert.doesNotMatch(usernamesBlock, /email_verified|isVerifiedMember/);
+});
+
