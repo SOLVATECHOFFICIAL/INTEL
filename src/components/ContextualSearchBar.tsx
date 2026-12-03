@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFirebase } from '../context/firebaseContext';
+import { preloadFriendProfilesFromSearch } from '../services/backgroundPreloader';
 import { subscribeCacheMutations } from '../services/cacheInvalidation';
 import {
   getContextualSearchSnapshot,
@@ -591,6 +592,24 @@ export const ContextualSearchBar: React.FC<ContextualSearchBarProps> = ({
       window.clearInterval(timer);
     };
   }, [activeBundleKey, activePeopleCount]);
+
+  useEffect(() => {
+    const people = bundle?.people.items ?? [];
+    const seedMembers = suggestionSeed?.members ?? [];
+    if (people.length > 0) {
+      preloadFriendProfilesFromSearch({
+        members: people,
+        viewerUid: user?.uid ?? null,
+        maxProfiles: 40,
+      });
+    } else if (seedMembers.length > 0) {
+      preloadFriendProfilesFromSearch({
+        members: seedMembers,
+        viewerUid: user?.uid ?? null,
+        maxProfiles: 16,
+      });
+    }
+  }, [bundle, suggestionSeed, user?.uid]);
 
   const handleQueryChange = (value: string) => {
     setQueryText(value);

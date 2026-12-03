@@ -11,9 +11,9 @@ const STORE_CONTENT = 'content';
 const STORE_MEDIA = 'media';
 const STORE_DRAFTS = 'drafts';
 
-const MAX_CONTENT_ENTRIES = 180;
-const MAX_MEDIA_ENTRIES = 140;
-const MAX_MEDIA_BYTES = 26 * 1024 * 1024;
+const MAX_CONTENT_ENTRIES = 360;
+const MAX_MEDIA_ENTRIES = 160;
+const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
 const DEFAULT_PUBLIC_CONTENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_PRIVATE_CONTENT_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const MEDIA_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -419,7 +419,7 @@ export async function writePersistentContent<T>(
       byteEstimate: estimateJsonBytes(value),
     };
 
-    if (memoryContentFallback.size >= 80 && !memoryContentFallback.has(key)) {
+    if (memoryContentFallback.size >= 180 && !memoryContentFallback.has(key)) {
       const oldestKey = memoryContentFallback.keys().next().value;
       if (oldestKey) memoryContentFallback.delete(oldestKey);
     }

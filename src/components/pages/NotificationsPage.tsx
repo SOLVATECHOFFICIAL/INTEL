@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFirebase } from '../../context/firebaseContext';
+import { preloadNotificationContext } from '../../services/backgroundPreloader';
 import {
   getNotificationsFilterSnapshot,
   saveNotificationsFilterSnapshot,
@@ -142,6 +143,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   const {
     authReady,
     user,
+    profile,
     isSuspended,
     unreadNotificationsCount,
     notifications,
@@ -188,6 +190,15 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
       cachedAt: Date.now(),
     });
   }, [viewerKey, readFilter, categoryFilter]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    preloadNotificationContext({
+      viewerUid: user?.uid ?? null,
+      username: profile?.username ?? null,
+      notifications,
+    });
+  }, [authReady, user?.uid, profile?.username, notifications]);
 
   const visibleNotifications = useMemo(
     () =>

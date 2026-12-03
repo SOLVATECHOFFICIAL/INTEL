@@ -126,8 +126,14 @@ import {
   notifyOpportunitySavedChanged,
   notifyPostCommentMutated,
   notifyPostViewCountUpdated,
+  registerViewerInteractionInvalidator,
+  subscribeCacheMutations,
 } from './cacheInvalidation';
-import { subtractPostLikesSafe } from '../utils/cacheSync';
+import {
+  SingleFlightRegistry,
+  subtractPostLikesSafe,
+  withOperationTimeout,
+} from '../utils/cacheSync';
 import { triggerBestEffortPushBroadcast } from './webPush';
 import {
   fetchCollectionDocsPaginated,
@@ -342,25 +348,165 @@ async function resolveAuthorRoleForAnonymousMapping(
   }
 }
 
-export async function fetchOwnedAnonymousEntries(
-  uid: string | null | undefined
-): Promise<{ postIds: Set<string>; commentIds: Set<string> }> {
-  if (!uid || !isValidFirestoreId(uid)) {
-    return { postIds: new Set(), commentIds: new Set() };
+const VIEWER_INTERACTIONS_TTL_MS = 30_000;
+const viewerInteractionSingleFlight = new SingleFlightRegistry();
+
+export interface ViewerInteractionSnapshot {
+  viewerUid: string;
+  likedByCollection: Record<
+    | 'posts'
+    | 'anonymousPosts'
+    | 'anonymousComments'
+    | 'events'
+    | 'postComments'
+    | 'updates',
+    Set<string>
+  >;
+  savedByCollection: Record<
+    | 'posts'
+    | 'anonymousPosts'
+    | 'events'
+    | 'opportunities'
+    | 'updates'
+    | 'marketplaceListings',
+    Set<string>
+  >;
+  ownedAnonymous: {
+    postIds: Set<string>;
+    commentIds: Set<string>;
+  };
+  fetchedAt: number;
+}
+
+const viewerInteractionCache = new Map<string, ViewerInteractionSnapshot>();
+
+function createEmptyViewerInteractionSnapshot(
+  viewerUid: string
+): ViewerInteractionSnapshot {
+  return {
+    viewerUid,
+    likedByCollection: {
+      posts: new Set(),
+      anonymousPosts: new Set(),
+      anonymousComments: new Set(),
+      events: new Set(),
+      postComments: new Set(),
+      updates: new Set(),
+    },
+    savedByCollection: {
+      posts: new Set(),
+      anonymousPosts: new Set(),
+      events: new Set(),
+      opportunities: new Set(),
+      updates: new Set(),
+      marketplaceListings: new Set(),
+    },
+    ownedAnonymous: {
+      postIds: new Set(),
+      commentIds: new Set(),
+    },
+    fetchedAt: Date.now(),
+  };
+}
+
+function patchViewerLikedCache(kind: string, targetId: string, liked: boolean): void {
+  for (const snap of viewerInteractionCache.values()) {
+    const set =
+      snap.likedByCollection[
+        kind as keyof ViewerInteractionSnapshot['likedByCollection']
+      ];
+    if (!set) continue;
+    if (liked) set.add(targetId);
+    else set.delete(targetId);
   }
+}
+
+function patchViewerSavedCache(kind: string, targetId: string, saved: boolean): void {
+  for (const snap of viewerInteractionCache.values()) {
+    const set =
+      snap.savedByCollection[
+        kind as keyof ViewerInteractionSnapshot['savedByCollection']
+      ];
+    if (!set) continue;
+    if (saved) set.add(targetId);
+    else set.delete(targetId);
+  }
+}
+
+registerViewerInteractionInvalidator({
+  patchLiked: patchViewerLikedCache,
+  patchSaved: patchViewerSavedCache,
+  invalidateAll: () => {
+    viewerInteractionCache.clear();
+  },
+});
+
+subscribeCacheMutations((event) => {
+  switch (event.type) {
+    case 'community_post_reaction':
+      patchViewerLikedCache('posts', event.postId, event.liked);
+      break;
+    case 'community_post_saved':
+      patchViewerSavedCache('posts', event.postId, event.saved);
+      break;
+    case 'anonymous_post_reaction':
+      patchViewerLikedCache('anonymousPosts', event.postId, event.liked);
+      break;
+    case 'anonymous_post_saved':
+      patchViewerSavedCache('anonymousPosts', event.postId, event.saved);
+      break;
+    case 'admin_update_reaction':
+      patchViewerLikedCache('updates', event.updateId, event.liked);
+      break;
+    case 'admin_update_saved':
+      patchViewerSavedCache('updates', event.updateId, event.saved);
+      break;
+    case 'anonymous_post_created':
+      for (const snap of viewerInteractionCache.values()) {
+        if (auth.currentUser?.uid === snap.viewerUid) {
+          snap.ownedAnonymous.postIds.add(event.post.id);
+        }
+      }
+      break;
+    case 'anonymous_post_deleted':
+      for (const snap of viewerInteractionCache.values()) {
+        snap.ownedAnonymous.postIds.delete(event.postId);
+        snap.likedByCollection.anonymousPosts.delete(event.postId);
+        snap.savedByCollection.anonymousPosts.delete(event.postId);
+      }
+      break;
+    case 'viewer_reset':
+      viewerInteractionCache.clear();
+      break;
+    default:
+      break;
+  }
+});
+
+async function fetchOwnedAnonymousEntriesUncached(
+  uid: string
+): Promise<{ postIds: Set<string>; commentIds: Set<string> }> {
   const [historySnap, legacyOwnership] = await Promise.all([
-    getDocs(
-      query(
-        collection(
-          db,
-          COLLECTION_NAMES.privateUserData,
-          uid,
-          SUBCOLLECTION_NAMES.anonymousHistory
-        ),
-        limit(100)
-      )
+    withOperationTimeout(
+      getDocs(
+        query(
+          collection(
+            db,
+            COLLECTION_NAMES.privateUserData,
+            uid,
+            SUBCOLLECTION_NAMES.anonymousHistory
+          ),
+          limit(100)
+        )
+      ),
+      6_500,
+      'Timed out loading anonymous history.'
     ).catch(() => null),
-    readPrivateAnonymousOwnership(uid),
+    withOperationTimeout(
+      readPrivateAnonymousOwnership(uid),
+      6_500,
+      'Timed out reading anonymous ownership.'
+    ).catch(() => ({ exists: false, postIds: [] as string[], commentIds: [] as string[] })),
   ]);
 
   const postIds = new Set<string>(legacyOwnership.postIds);
@@ -377,6 +523,105 @@ export async function fetchOwnedAnonymousEntries(
   return {
     postIds,
     commentIds: new Set(legacyOwnership.commentIds),
+  };
+}
+
+export async function fetchViewerInteractionSnapshot(
+  viewerUid: string | null | undefined,
+  options: { forceRefresh?: boolean } = {}
+): Promise<ViewerInteractionSnapshot> {
+  if (!viewerUid || !isValidFirestoreId(viewerUid)) {
+    return createEmptyViewerInteractionSnapshot('guest');
+  }
+
+  const cached = viewerInteractionCache.get(viewerUid);
+  if (
+    !options.forceRefresh &&
+    cached &&
+    Date.now() - cached.fetchedAt < VIEWER_INTERACTIONS_TTL_MS
+  ) {
+    return cached;
+  }
+
+  return viewerInteractionSingleFlight.run(`viewer:${viewerUid}`, async () => {
+    const reactionsQuery = query(
+      collection(db, COLLECTION_NAMES.postReactions),
+      where('ownerUID', '==', viewerUid),
+      limit(1000)
+    );
+    const savedQuery = query(
+      collection(db, COLLECTION_NAMES.savedPosts),
+      where('ownerUID', '==', viewerUid),
+      limit(1000)
+    );
+
+    const [reactionsRes, savedRes, ownedRes] = await Promise.allSettled([
+      withOperationTimeout(
+        getDocs(reactionsQuery),
+        7_000,
+        'Timed out loading viewer reactions.'
+      ),
+      withOperationTimeout(
+        getDocs(savedQuery),
+        7_000,
+        'Timed out loading saved items.'
+      ),
+      fetchOwnedAnonymousEntriesUncached(viewerUid),
+    ]);
+
+    const snapshot = createEmptyViewerInteractionSnapshot(viewerUid);
+    if (reactionsRes.status === 'fulfilled') {
+      for (const item of reactionsRes.value.docs) {
+        const data = item.data() as PostReaction;
+        if (!data.targetId || !data.targetCollection) continue;
+        const targetSet =
+          snapshot.likedByCollection[
+            data.targetCollection as keyof ViewerInteractionSnapshot['likedByCollection']
+          ];
+        if (targetSet) {
+          targetSet.add(data.targetId);
+        }
+      }
+    }
+    if (savedRes.status === 'fulfilled') {
+      for (const item of savedRes.value.docs) {
+        const data = item.data() as SavedPost;
+        if (!data.targetId || !data.targetCollection) continue;
+        const targetSet =
+          snapshot.savedByCollection[
+            data.targetCollection as keyof ViewerInteractionSnapshot['savedByCollection']
+          ];
+        if (targetSet) {
+          targetSet.add(data.targetId);
+        }
+      }
+    }
+    if (ownedRes.status === 'fulfilled') {
+      snapshot.ownedAnonymous = ownedRes.value;
+    }
+
+    if (
+      reactionsRes.status === 'fulfilled' ||
+      savedRes.status === 'fulfilled' ||
+      ownedRes.status === 'fulfilled'
+    ) {
+      snapshot.fetchedAt = Date.now();
+      viewerInteractionCache.set(viewerUid, snapshot);
+    }
+    return snapshot;
+  });
+}
+
+export async function fetchOwnedAnonymousEntries(
+  uid: string | null | undefined
+): Promise<{ postIds: Set<string>; commentIds: Set<string> }> {
+  if (!uid || !isValidFirestoreId(uid)) {
+    return { postIds: new Set(), commentIds: new Set() };
+  }
+  const snap = await fetchViewerInteractionSnapshot(uid);
+  return {
+    postIds: new Set(snap.ownedAnonymous.postIds),
+    commentIds: new Set(snap.ownedAnonymous.commentIds),
   };
 }
 
@@ -1443,25 +1688,8 @@ export async function fetchViewerLikedPostIds(
   if (!viewerUid || !isValidFirestoreId(viewerUid)) {
     return new Set();
   }
-
-  try {
-    const q = query(
-      collection(db, COLLECTION_NAMES.postReactions),
-      where('ownerUID', '==', viewerUid),
-      limit(1000)
-    );
-    const snap = await getDocs(q);
-    const likedIds = new Set<string>();
-    for (const item of snap.docs) {
-      const data = item.data() as PostReaction;
-      if (data.targetCollection === kind && data.targetId) {
-        likedIds.add(data.targetId);
-      }
-    }
-    return likedIds;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.postReactions);
-  }
+  const snapshot = await fetchViewerInteractionSnapshot(viewerUid);
+  return new Set(snapshot.likedByCollection[kind] ?? []);
 }
 
 export async function toggleAnonymousCommentReaction(input: {
@@ -1616,25 +1844,8 @@ export async function fetchViewerSavedPostIds(
   if (!viewerUid || !isValidFirestoreId(viewerUid)) {
     return new Set();
   }
-
-  try {
-    const q = query(
-      collection(db, COLLECTION_NAMES.savedPosts),
-      where('ownerUID', '==', viewerUid),
-      limit(1000)
-    );
-    const snap = await getDocs(q);
-    const savedIds = new Set<string>();
-    for (const item of snap.docs) {
-      const data = item.data() as SavedPost;
-      if (data.targetCollection === kind && data.targetId) {
-        savedIds.add(data.targetId);
-      }
-    }
-    return savedIds;
-  } catch {
-    return new Set();
-  }
+  const snapshot = await fetchViewerInteractionSnapshot(viewerUid);
+  return new Set(snapshot.savedByCollection[kind] ?? []);
 }
 
 export async function toggleSavedPost(input: {

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useFirebase } from '../context/firebaseContext';
 import { useActiveBackgroundRefresh } from '../hooks/useActiveBackgroundRefresh';
+import { preloadHomeAdjacentEcosystem } from '../services/backgroundPreloader';
 import { subscribeCacheMutations } from '../services/cacheInvalidation';
 import { fetchOfficialUpdatesPage } from '../services/adminUpdates';
 import { toggleEventReaction } from '../services/events';
@@ -45,10 +46,8 @@ import {
 } from '../services/personalisedFeed';
 import { requestEmailVerification } from '../services/auth';
 import {
-  fetchOwnedAnonymousEntries,
   fetchSinglePublishedPostWithAuthor,
-  fetchViewerLikedPostIds,
-  fetchViewerSavedPostIds,
+  fetchViewerInteractionSnapshot,
   toggleSavedPost,
 } from '../services/socialPosts';
 import type {
@@ -91,6 +90,7 @@ import {
   mergeAnchoredFeedStream,
   mergeCommunityPostItems,
   reuseSetIfUnchanged,
+  withOperationTimeout,
 } from '../utils/cacheSync';
 import { isDataSaverConnection } from '../utils/mediaCache';
 import { getSectionById } from '../utils/sectionState';
@@ -455,87 +455,64 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
 
       const includeCombinedSources = targetTab !== 'following';
 
-      const [
-        likedIds,
-        savedIds,
-        likedUpdates,
-        savedUpdates,
-        likedAnons,
-        savedAnons,
-        ownedAnons,
-      ] = await Promise.all([
-        uid
-          ? fetchViewerLikedPostIds('posts', uid).catch(() => null)
-          : Promise.resolve(new Set<string>()),
-        uid
-          ? fetchViewerSavedPostIds('posts', uid).catch(() => null)
-          : Promise.resolve(new Set<string>()),
-        uid
-          ? fetchViewerLikedPostIds('updates', uid).catch(() => null)
-          : Promise.resolve(new Set<string>()),
-        uid
-          ? fetchViewerSavedPostIds('updates', uid).catch(() => null)
-          : Promise.resolve(new Set<string>()),
-        uid && includeCombinedSources
-          ? fetchViewerLikedPostIds('anonymousPosts', uid).catch(() => null)
-          : Promise.resolve(new Set<string>()),
-        uid && includeCombinedSources
-          ? fetchViewerSavedPostIds('anonymousPosts', uid).catch(() => null)
-          : Promise.resolve(new Set<string>()),
-        uid && includeCombinedSources
-          ? fetchOwnedAnonymousEntries(uid).catch(() => null)
-          : Promise.resolve({
-              postIds: new Set<string>(),
-              commentIds: new Set<string>(),
-            }),
-      ]);
+      const interactionsPromise = uid
+        ? fetchViewerInteractionSnapshot(uid).catch(() => null)
+        : Promise.resolve(null);
 
-      let nextRankingOptions:
-        | Omit<ForYouRankingOptions, 'followedUids' | 'authorMap'>
-        | undefined;
-      let nextDiscovery: ForYouDiscoveryBundle | undefined;
-
-      if (targetTab === 'for-you') {
-        const shouldReuseCachedDiscovery =
-          mode === 'background' &&
-          Boolean(rankingOptionsRef.current) &&
-          Date.now() - lastDiscoverySyncAtRef.current < 45_000;
-
-        if (shouldReuseCachedDiscovery) {
-          nextRankingOptions = rankingOptionsRef.current;
-        } else {
-          const personalisation = await loadPersonalisationContextAndDiscovery({
-            viewerUid: uid,
-            viewerProfile: latestProfileRef.current,
-            interestCategories: latestInterestsRef.current,
-            followedUids: [],
-            followingUsernames: latestFollowingUsernamesRef.current,
-            likedPostIds: likedIds ?? new Set<string>(),
-            savedPostIds: savedIds ?? new Set<string>(),
-            dismissedKeys: loadDismissedRecommendationKeys(uid),
-          }).catch(() => null);
-
-          if (personalisation) {
-            nextRankingOptions = personalisation.rankingOptions;
-            nextDiscovery = personalisation.discovery;
-            rankingOptionsRef.current = personalisation.rankingOptions;
-            lastDiscoverySyncAtRef.current = Date.now();
-          }
-        }
-      }
-
-      const [page, updatesPage, anonPage] = await Promise.all([
+      const postsPromise = withOperationTimeout(
         fetchCommunityFeedPage({
           tab: targetTab,
           viewerUid: uid,
           pageSize: FEED_PAGE_SIZE,
-          rankingOptions: nextRankingOptions,
+          rankingOptions: rankingOptionsRef.current,
         }),
-        fetchOfficialUpdatesPage({ pageSize: 14 }).catch(() => null),
-        includeCombinedSources
-          ? fetchPublicAnonymousFeedPage({ pageSize: 12 }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+        14_000,
+        'Loading posts took longer than expected. Please check your connection and try again.'
+      );
+
+      const updatesPromise = withOperationTimeout(
+        fetchOfficialUpdatesPage({ pageSize: 14 }),
+        10_000,
+        'Timed out loading official updates.'
+      );
+
+      const anonPromise = includeCombinedSources
+        ? withOperationTimeout(
+            fetchPublicAnonymousFeedPage({ pageSize: 12 }),
+            10_000,
+            'Timed out loading anonymous posts.'
+          )
+        : Promise.resolve(null);
+
+      const shouldReuseCachedDiscovery =
+        targetTab !== 'for-you' ||
+        (mode === 'background' &&
+          Boolean(rankingOptionsRef.current) &&
+          Date.now() - lastDiscoverySyncAtRef.current < 45_000);
+
+      const personalisationPromise =
+        targetTab === 'for-you' && !shouldReuseCachedDiscovery
+          ? interactionsPromise.then((snap) =>
+              loadPersonalisationContextAndDiscovery({
+                viewerUid: uid,
+                viewerProfile: latestProfileRef.current,
+                interestCategories: latestInterestsRef.current,
+                followedUids: [],
+                followingUsernames: latestFollowingUsernamesRef.current,
+                likedPostIds: snap?.likedByCollection.posts ?? new Set<string>(),
+                savedPostIds: snap?.savedByCollection.posts ?? new Set<string>(),
+                dismissedKeys: loadDismissedRecommendationKeys(uid),
+              }).catch(() => null)
+            )
+          : Promise.resolve(null);
+
+      const [postsRes, updatesRes, anonRes, interactionsRes] =
+        await Promise.allSettled([
+          postsPromise,
+          updatesPromise,
+          anonPromise,
+          interactionsPromise,
+        ]);
 
       if (
         isCancelled?.() ||
@@ -545,16 +522,59 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
         return;
       }
 
-      if (nextDiscovery && latestFollowingUsernamesRef.current.size > 0) {
-        const currentFollowingSet = latestFollowingUsernamesRef.current;
-        nextDiscovery = {
-          ...nextDiscovery,
-          recommendedPeople: nextDiscovery.recommendedPeople.filter(
-            (item) =>
-              !currentFollowingSet.has(item.member.username.toLowerCase())
-          ),
-        };
+      const page = postsRes.status === 'fulfilled' ? postsRes.value : null;
+      const updatesPage =
+        updatesRes.status === 'fulfilled' ? updatesRes.value : null;
+      const anonPage = anonRes.status === 'fulfilled' ? anonRes.value : null;
+      const interactionSnap =
+        interactionsRes.status === 'fulfilled' ? interactionsRes.value : null;
+
+      const hasAnyExistingContent =
+        postItemsRef.current.length > 0 ||
+        updateItemsRef.current.length > 0 ||
+        anonymousItemsRef.current.length > 0;
+
+      if (!page && !updatesPage && !anonPage && !hasAnyExistingContent) {
+        throw postsRes.status === 'rejected'
+          ? postsRes.reason
+          : new Error('Unable to load the campus feed right now.');
       }
+
+      const likedIds = interactionSnap
+        ? interactionSnap.likedByCollection.posts
+        : uid
+          ? null
+          : new Set<string>();
+      const savedIds = interactionSnap
+        ? interactionSnap.savedByCollection.posts
+        : uid
+          ? null
+          : new Set<string>();
+      const likedUpdates = interactionSnap
+        ? interactionSnap.likedByCollection.updates
+        : uid
+          ? null
+          : new Set<string>();
+      const savedUpdates = interactionSnap
+        ? interactionSnap.savedByCollection.updates
+        : uid
+          ? null
+          : new Set<string>();
+      const likedAnons = interactionSnap
+        ? interactionSnap.likedByCollection.anonymousPosts
+        : uid
+          ? null
+          : new Set<string>();
+      const savedAnons = interactionSnap
+        ? interactionSnap.savedByCollection.anonymousPosts
+        : uid
+          ? null
+          : new Set<string>();
+      const ownedAnons = interactionSnap
+        ? interactionSnap.ownedAnonymous
+        : uid
+          ? null
+          : { postIds: new Set<string>(), commentIds: new Set<string>() };
 
       const mappedUpdates: HomeUpdateWithAuthor[] | null = updatesPage
         ? updatesPage.items.map((update) => ({
@@ -569,21 +589,23 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
       const tabKey = `${viewerKeyRef.current}:${targetTab}`;
       const nextDismissed = loadDismissedRecommendationKeys(uid);
 
-      const nextPosts =
-        mode === 'background' && postItemsRef.current.length > 0
+      const nextPosts = page
+        ? mode === 'background' && postItemsRef.current.length > 0
           ? mergeCommunityPostItems({
               existing: postItemsRef.current,
               incoming: page.items,
               preferIncomingOrder: false,
               preserveTail: true,
             })
-          : page.items;
+          : page.items
+        : postItemsRef.current;
       const nextUpdates = mappedUpdates ?? updateItemsRef.current;
       const nextAnons = includeCombinedSources
         ? anonPage?.items ?? anonymousItemsRef.current
         : [];
-      const effectiveDiscovery = nextDiscovery ?? discoveryRef.current;
-      const effectiveRanking = nextRankingOptions ?? rankingOptionsRef.current;
+      const effectiveDiscovery = discoveryRef.current;
+      const effectiveRanking = rankingOptionsRef.current;
+      const nextFollowedUids = page?.followedUids ?? [];
 
       if (mode === 'background' && currentStreamIdsRef.current.length > 0) {
         const isScrolledMidFeed =
@@ -603,7 +625,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
           }
         }
 
-        const followedSet = new Set(page.followedUids);
+        const followedSet = new Set(nextFollowedUids);
         const incomingStream: CombinedHomeStreamEntry[] =
           targetTab === 'for-you'
             ? buildCombinedHomeForYouStream({
@@ -660,9 +682,23 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
         setAnchoredOrderState({ key: tabKey, ids: [] });
       }
 
-      setFollowingCount(page.followingCount);
-      setFollowedUids(page.followedUids);
-      setPostItems(nextPosts);
+      if (page) {
+        setFollowingCount(page.followingCount);
+        setFollowedUids(page.followedUids);
+        setPostItems(nextPosts);
+        setFeedCursor((prevCursor) =>
+          mode === 'background' &&
+          postItemsRef.current.length > page.items.length &&
+          prevCursor
+            ? prevCursor
+            : page.nextCursor
+        );
+        setHasMorePosts((prevHasMore) =>
+          mode === 'background' && postItemsRef.current.length > page.items.length
+            ? prevHasMore
+            : page.hasMore
+        );
+      }
       if (mappedUpdates) {
         setUpdateItems(mappedUpdates);
       }
@@ -673,18 +709,6 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
       } else {
         setAnonymousItems([]);
       }
-      setFeedCursor((prevCursor) =>
-        mode === 'background' &&
-        postItemsRef.current.length > page.items.length &&
-        prevCursor
-          ? prevCursor
-          : page.nextCursor
-      );
-      setHasMorePosts((prevHasMore) =>
-        mode === 'background' && postItemsRef.current.length > page.items.length
-          ? prevHasMore
-          : page.hasMore
-      );
       const alreadyHydratedForTab = hydratedFeedKeyRef.current === tabKey;
       if (likedIds !== null) {
         setLikedPostIds((prev) => reuseSetIfUnchanged(prev, likedIds));
@@ -729,22 +753,51 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
           setOwnedAnonCommentIds(new Set());
         }
       }
-      if (nextRankingOptions) {
-        setRankingOptions(nextRankingOptions);
-      }
-      if (nextDiscovery) {
-        setDiscovery(nextDiscovery);
-      }
-      setDismissedKeys(loadDismissedRecommendationKeys(uid));
+      setDismissedKeys(nextDismissed);
       hydratedFeedKeyRef.current = tabKey;
       setHydratedFeedKey(tabKey);
       setLoadState('ready');
       prefetchLeadPostMedia(
-        page.items,
-        nextDiscovery?.recommendedPeople,
+        nextPosts,
+        effectiveDiscovery?.recommendedPeople,
         mappedUpdates ?? [],
         anonPage?.items ?? []
       );
+
+      // Apply For You personalisation & discovery non-blockingly as soon as it arrives
+      void personalisationPromise.then((personalisation) => {
+        if (
+          !personalisation ||
+          isCancelled?.() ||
+          activeViewerUidRef.current !== uid ||
+          activeTabRef.current !== targetTab
+        ) {
+          return;
+        }
+        let nextDiscovery = personalisation.discovery;
+        if (latestFollowingUsernamesRef.current.size > 0) {
+          const currentFollowingSet = latestFollowingUsernamesRef.current;
+          nextDiscovery = {
+            ...nextDiscovery,
+            recommendedPeople: nextDiscovery.recommendedPeople.filter(
+              (item) =>
+                !currentFollowingSet.has(item.member.username.toLowerCase())
+            ),
+          };
+        }
+        rankingOptionsRef.current = personalisation.rankingOptions;
+        lastDiscoverySyncAtRef.current = Date.now();
+        setRankingOptions(personalisation.rankingOptions);
+        setDiscovery(nextDiscovery);
+        if (nextDiscovery.recommendedPeople.length > 0) {
+          prefetchLeadPostMedia(
+            nextPosts,
+            nextDiscovery.recommendedPeople,
+            [],
+            []
+          );
+        }
+      });
     },
     [prefetchLeadPostMedia]
   );
@@ -1101,7 +1154,11 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
 
     void run().catch(() => {
       if (!active) return;
-      if (postItemsRef.current.length > 0) {
+      if (
+        postItemsRef.current.length > 0 ||
+        updateItemsRef.current.length > 0 ||
+        anonymousItemsRef.current.length > 0
+      ) {
         setLoadState('ready');
       } else {
         setLoadState('error');
@@ -1130,6 +1187,29 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
     onRefresh: () => syncHomeFeedFromNetwork('background'),
     baseIntervalMs: 30_000,
   });
+
+  useEffect(() => {
+    if (loadState !== 'ready') return;
+    if (activeFeedTab === 'following' && !activeViewerUid) return;
+    const leadAuthors = postItems
+      .slice(0, 8)
+      .map((entry) => entry.author?.username);
+    const timer = window.setTimeout(() => {
+      preloadHomeAdjacentEcosystem({
+        viewerUid: activeViewerUid,
+        username: profile?.username ?? null,
+        activeFeedTab,
+        leadAuthorUsernames: leadAuthors,
+      });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [
+    loadState,
+    activeViewerUid,
+    profile?.username,
+    activeFeedTab,
+    postItems,
+  ]);
 
   useEffect(() => {
     if (

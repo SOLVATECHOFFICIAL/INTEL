@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { buildMarketplaceListingShareUrl } from '../../config/site';
 import { useFirebase } from '../../context/firebaseContext';
+import { preloadFriendProfilesFromSearch } from '../../services/backgroundPreloader';
 import { subscribeCacheMutations } from '../../services/cacheInvalidation';
 import {
   createMarketplaceListingItem,
@@ -494,6 +495,15 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
     onRefresh: () => syncMarketplaceFromNetwork('background'),
     baseIntervalMs: 30_000,
   });
+
+  useEffect(() => {
+    if (sellerMap.size === 0) return;
+    preloadFriendProfilesFromSearch({
+      members: Array.from(sellerMap.values()),
+      viewerUid,
+      maxProfiles: 16,
+    });
+  }, [sellerMap, viewerUid]);
 
   // Persistent draft load & autosave for marketplace listing composer
   useEffect(() => {

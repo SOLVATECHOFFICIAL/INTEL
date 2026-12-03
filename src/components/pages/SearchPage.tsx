@@ -15,6 +15,10 @@ import {
 } from 'lucide-react';
 import { PLATFORM_SECTIONS } from '../../config/sections';
 import { useFirebase } from '../../context/firebaseContext';
+import {
+  preloadFriendProfilesFromSearch,
+  preloadSectionNeighbors,
+} from '../../services/backgroundPreloader';
 import { subscribeCacheMutations } from '../../services/cacheInvalidation';
 import { toggleEventReaction } from '../../services/events';
 import {
@@ -896,6 +900,37 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       window.clearInterval(timer);
     };
   }, [activeBundleKey, activePeopleCount]);
+
+  useEffect(() => {
+    const people = bundle?.people.items ?? [];
+    const postAuthorUsernames = (bundle?.posts.items ?? [])
+      .slice(0, 8)
+      .map((entry) => entry.author?.username);
+    const seedMembers = suggestionSeed?.members ?? [];
+
+    if (people.length > 0 || postAuthorUsernames.length > 0) {
+      preloadFriendProfilesFromSearch({
+        members: people,
+        usernames: postAuthorUsernames,
+        viewerUid: user?.uid ?? null,
+        maxProfiles: 40,
+      });
+    } else if (seedMembers.length > 0) {
+      preloadFriendProfilesFromSearch({
+        members: seedMembers,
+        viewerUid: user?.uid ?? null,
+        maxProfiles: 20,
+      });
+    }
+  }, [bundle, suggestionSeed, user?.uid]);
+
+  useEffect(() => {
+    preloadSectionNeighbors({
+      route: 'search',
+      viewerUid: user?.uid ?? null,
+      username: profile?.username ?? null,
+    });
+  }, [user?.uid, profile?.username]);
 
   const handleQueryInputChange = (value: string) => {
     setQueryText(value);

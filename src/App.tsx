@@ -70,39 +70,22 @@ import {
   parseLocationSearch,
 } from './utils/urlRouting';
 
-const LoginPage = lazy(() =>
-  import('./components/auth/LoginPage').then((m) => ({ default: m.LoginPage }))
-);
-const RegisterPage = lazy(() =>
-  import('./components/auth/RegisterPage').then((m) => ({
-    default: m.RegisterPage,
-  }))
-);
-const AccountPage = lazy(() =>
-  import('./components/pages/AccountPage').then((m) => ({
-    default: m.AccountPage,
-  }))
-);
-const AdminGuardPage = lazy(() =>
-  import('./components/pages/AdminGuardPage').then((m) => ({
-    default: m.AdminGuardPage,
-  }))
-);
-const MemberProfilePage = lazy(() =>
-  import('./components/pages/MemberProfilePage').then((m) => ({
-    default: m.MemberProfilePage,
-  }))
-);
-const NotificationsPage = lazy(() =>
-  import('./components/pages/NotificationsPage').then((m) => ({
-    default: m.NotificationsPage,
-  }))
-);
-const SearchPage = lazy(() =>
-  import('./components/pages/SearchPage').then((m) => ({
-    default: m.SearchPage,
-  }))
-);
+import {
+  preloadSectionNeighbors,
+} from './services/backgroundPreloader';
+import {
+  isLazyPreloadableRoute,
+  preloadRouteModule,
+  routeModuleLoaders,
+} from './utils/routePreload';
+
+const LoginPage = lazy(routeModuleLoaders.login);
+const RegisterPage = lazy(routeModuleLoaders.register);
+const AccountPage = lazy(routeModuleLoaders.account);
+const AdminGuardPage = lazy(routeModuleLoaders.admin);
+const MemberProfilePage = lazy(routeModuleLoaders.profile);
+const NotificationsPage = lazy(routeModuleLoaders.notifications);
+const SearchPage = lazy(routeModuleLoaders.search);
 
 export interface NavigateOptions extends Partial<Omit<RouteDestination, 'route'>> {
   replace?: boolean;
@@ -235,6 +218,20 @@ export function App() {
     const metadata = resolvePageSeoMetadata(navDest, getCanonicalProductionOrigin());
     applyDocumentSeoMetadata(metadata);
   }, [navDest]);
+
+  useEffect(() => {
+    if (!authReady || !isOnline) return;
+    if (isLazyPreloadableRoute(activeRoute)) {
+      void preloadRouteModule(activeRoute);
+    }
+    if (!isFeedRoute(activeRoute) && activeRoute !== 'login' && activeRoute !== 'register' && activeRoute !== 'admin') {
+      preloadSectionNeighbors({
+        route: activeRoute,
+        viewerUid: user?.uid ?? null,
+        username: profile?.username ?? null,
+      });
+    }
+  }, [authReady, isOnline, activeRoute, user?.uid, profile?.username]);
 
   useUserPresence({
     uid: user?.uid ?? null,

@@ -87,6 +87,12 @@ let personalisationPoolHandlers: {
   invalidateAll: () => void;
 } | null = null;
 
+let viewerInteractionHandlers: {
+  patchLiked: (kind: string, targetId: string, liked: boolean) => void;
+  patchSaved: (kind: string, targetId: string, saved: boolean) => void;
+  invalidateAll: () => void;
+} | null = null;
+
 export function registerSearchCacheInvalidator(handlers: {
   invalidate: () => void;
   clearAuthorCache: () => void;
@@ -107,6 +113,14 @@ export function registerPersonalisationInvalidator(handlers: {
   invalidateAll: () => void;
 }): void {
   personalisationPoolHandlers = handlers;
+}
+
+export function registerViewerInteractionInvalidator(handlers: {
+  patchLiked: (kind: string, targetId: string, liked: boolean) => void;
+  patchSaved: (kind: string, targetId: string, saved: boolean) => void;
+  invalidateAll: () => void;
+}): void {
+  viewerInteractionHandlers = handlers;
 }
 
 export function subscribeCacheMutations(listener: MutationListener): () => void {
@@ -1143,9 +1157,11 @@ export function notifyEventReactionChanged(
         }
       : snap
   );
+  viewerInteractionHandlers?.patchLiked('events', eventId, liked);
 }
 
 export function notifyEventSavedChanged(eventId: string, saved: boolean): void {
+  viewerInteractionHandlers?.patchSaved('events', eventId, saved);
   updateAllCachedEventsSnapshots((snap) => {
     const nextSaved = new Set(snap.savedIds);
     if (saved) nextSaved.add(eventId);
@@ -1243,6 +1259,7 @@ export function notifyOpportunitySavedChanged(
   opportunityId: string,
   saved: boolean
 ): void {
+  viewerInteractionHandlers?.patchSaved('opportunities', opportunityId, saved);
   updateAllCachedOpportunitiesSnapshots((snap) => {
     const nextSaved = new Set(snap.savedIds);
     if (saved) nextSaved.add(opportunityId);
@@ -1664,6 +1681,7 @@ export async function notifyViewerSessionReset(
   searchCacheHandlers?.clearAuthorCache();
   foundationProjectionHandlers?.invalidateUid();
   personalisationPoolHandlers?.invalidateAll();
+  viewerInteractionHandlers?.invalidateAll();
   await clearViewerPersistentCaches(previousUid);
   emitMutation({ type: 'viewer_reset' });
 }

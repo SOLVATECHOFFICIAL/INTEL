@@ -83,7 +83,11 @@ import {
   validateUsernameCandidate,
   type ProfileSettingsFormInput,
 } from '../utils/authValidation';
-import { BoundedLruMap, SingleFlightRegistry } from '../utils/cacheSync';
+import {
+  BoundedLruMap,
+  SingleFlightRegistry,
+  withOperationTimeout,
+} from '../utils/cacheSync';
 import {
   notifyFollowToggled,
   notifyProfileUpdated,
@@ -425,13 +429,25 @@ export async function fetchPublicMemberProfile(
     let snapshot;
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       try {
-        snapshot = await getDocFromServer(userRef);
+        snapshot = await withOperationTimeout(
+          getDocFromServer(userRef),
+          4_000,
+          'Timed out contacting server for profile.'
+        );
       } catch (serverErr) {
         if (isPermissionDeniedError(serverErr)) throw serverErr;
-        snapshot = await getDoc(userRef);
+        snapshot = await withOperationTimeout(
+          getDoc(userRef),
+          4_500,
+          'Timed out loading member profile.'
+        );
       }
     } else {
-      snapshot = await getDoc(userRef);
+      snapshot = await withOperationTimeout(
+        getDoc(userRef),
+        4_500,
+        'Timed out loading member profile.'
+      );
     }
     if (!snapshot.exists()) {
       return null;
@@ -1501,7 +1517,11 @@ async function resolveUsernameToUidInternal(
 
     const path = `${COLLECTION_NAMES.usernames}/${current}`;
     try {
-      const snap = await getDoc(doc(db, COLLECTION_NAMES.usernames, current));
+      const snap = await withOperationTimeout(
+        getDoc(doc(db, COLLECTION_NAMES.usernames, current)),
+        4_500,
+        'Timed out resolving member username.'
+      );
       if (!snap.exists()) {
         return null;
       }
@@ -1529,24 +1549,42 @@ async function resolveUsernameToUidInternal(
 
 const foundationSingleFlight = new SingleFlightRegistry();
 const PUBLIC_PROJECTION_TTL_MS = 60 * 1000;
+const PRIVATE_USER_DATA_TTL_MS = 30 * 1000;
 const publicProjectionCache = new BoundedLruMap<
   string,
   { projection: PublicProfileProjection | null; fetchedAt: number }
 >(250);
+const privateUserDataCache = new Map<
+  string,
+  { data: PrivateUserData | null; fetchedAt: number }
+>();
+
+export function getCachedPublicProfileProjection(
+  uid: string
+): PublicProfileProjection | null {
+  const cached = publicProjectionCache.get(uid);
+  if (!cached || Date.now() - cached.fetchedAt > PUBLIC_PROJECTION_TTL_MS) {
+    return null;
+  }
+  return cached.projection;
+}
 
 registerFoundationProjectionInvalidator({
   invalidateUid: (uid) => {
     if (uid) {
       publicProjectionCache.delete(uid);
+      privateUserDataCache.delete(uid);
     } else {
       publicProjectionCache.clear();
+      privateUserDataCache.clear();
     }
   },
 });
 
 export async function fetchMemberProfileBundleByUsername(
   rawUsername: string,
-  viewerUid: string | null
+  viewerUid: string | null,
+  options: { preferCache?: boolean } = {}
 ): Promise<MemberProfileBundle | null> {
   const flightKey = `profile:${normalizeUsername(rawUsername)}:${viewerUid ?? 'guest'}`;
   return foundationSingleFlight.run(flightKey, async () => {
@@ -1561,15 +1599,30 @@ export async function fetchMemberProfileBundleByUsername(
 
   try {
     let snap;
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    if (
+      !options.preferCache &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
       try {
-        snap = await getDocFromServer(userRef);
+        snap = await withOperationTimeout(
+          getDocFromServer(userRef),
+          3_800,
+          'Timed out refreshing member profile.'
+        );
       } catch (serverErr) {
         if (isPermissionDeniedError(serverErr)) throw serverErr;
-        snap = await getDoc(userRef);
+        snap = await withOperationTimeout(
+          getDoc(userRef),
+          4_500,
+          'Timed out loading member profile.'
+        );
       }
     } else {
-      snap = await getDoc(userRef);
+      snap = await withOperationTimeout(
+        getDoc(userRef),
+        4_500,
+        'Timed out loading member profile.'
+      );
     }
     if (!snap.exists()) {
       return null;
@@ -1624,10 +1677,17 @@ export async function fetchMemberProfileBundleByUsername(
     const followId = `${viewerUid}_${profileDoc.uid}`;
     const followPath = `${COLLECTION_NAMES.follows}/${followId}`;
     try {
-      const followSnap = await getDoc(doc(db, COLLECTION_NAMES.follows, followId));
+      const followSnap = await withOperationTimeout(
+        getDoc(doc(db, COLLECTION_NAMES.follows, followId)),
+        4_000,
+        'Timed out checking follow status.'
+      );
       return followSnap.exists();
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, followPath);
+      if (isFirebaseErrorCode(error, 'permission-denied')) {
+        handleFirestoreError(error, OperationType.GET, followPath);
+      }
+      return false;
     }
   };
 
@@ -1719,7 +1779,11 @@ export async function fetchLikedOrdinaryPostsByUid(
     where('ownerUID', '==', targetUid),
     limit(300)
   );
-  const reactionSnap = await getDocs(q);
+  const reactionSnap = await withOperationTimeout(
+    getDocs(q),
+    5_500,
+    'Timed out loading liked posts.'
+  );
   const reactionEntries = reactionSnap.docs
     .map((item) => item.data() as PostReaction)
     .filter((item) => item.targetCollection === 'posts')
@@ -1742,7 +1806,13 @@ export async function fetchLikedOrdinaryPostsByUid(
   }
 
   const postSnaps = await Promise.allSettled(
-    uniquePostIds.map((postId) => getDoc(doc(db, COLLECTION_NAMES.posts, postId)))
+    uniquePostIds.map((postId) =>
+      withOperationTimeout(
+        getDoc(doc(db, COLLECTION_NAMES.posts, postId)),
+        4_500,
+        'Timed out loading liked post.'
+      )
+    )
   );
 
   const posts: CommunityPost[] = [];
@@ -2010,38 +2080,46 @@ export async function fetchPublicProfileProjectionsByUids(
     return result;
   }
 
-  const settled = await Promise.allSettled(
-    missingUids.map((uid) =>
-      foundationSingleFlight.run(`proj:${uid}`, async () => {
-        const snap = await getDoc(doc(db, COLLECTION_NAMES.users, uid));
-        if (!snap.exists()) {
+  const CONCURRENCY = 16;
+  for (let i = 0; i < missingUids.length; i += CONCURRENCY) {
+    const chunk = missingUids.slice(i, i + CONCURRENCY);
+    const settled = await Promise.allSettled(
+      chunk.map((uid) =>
+        foundationSingleFlight.run(`proj:${uid}`, async () => {
+          const snap = await withOperationTimeout(
+            getDoc(doc(db, COLLECTION_NAMES.users, uid)),
+            4_500,
+            'Timed out loading author projection.'
+          );
+          if (!snap.exists()) {
+            publicProjectionCache.set(uid, {
+              projection: null,
+              fetchedAt: Date.now(),
+            });
+            return null;
+          }
+          const profile = snap.data() as PublicUserProfile;
+          if (!isProfileAccessibleByDirectInteraction(profile)) {
+            publicProjectionCache.set(uid, {
+              projection: null,
+              fetchedAt: Date.now(),
+            });
+            return null;
+          }
+          const projection = toPublicProfileProjection(profile);
           publicProjectionCache.set(uid, {
-            projection: null,
+            projection,
             fetchedAt: Date.now(),
           });
-          return null;
-        }
-        const profile = snap.data() as PublicUserProfile;
-        if (!isProfileAccessibleByDirectInteraction(profile)) {
-          publicProjectionCache.set(uid, {
-            projection: null,
-            fetchedAt: Date.now(),
-          });
-          return null;
-        }
-        const projection = toPublicProfileProjection(profile);
-        publicProjectionCache.set(uid, {
-          projection,
-          fetchedAt: Date.now(),
-        });
-        return { uid, projection };
-      })
-    )
-  );
+          return { uid, projection };
+        })
+      )
+    );
 
-  for (const entry of settled) {
-    if (entry.status === 'fulfilled' && entry.value) {
-      result.set(entry.value.uid, entry.value.projection);
+    for (const entry of settled) {
+      if (entry.status === 'fulfilled' && entry.value) {
+        result.set(entry.value.uid, entry.value.projection);
+      }
     }
   }
   return result;
@@ -2301,12 +2379,16 @@ export interface CommunityFeedPageResult {
 }
 
 async function fetchViewerFollowedUidList(viewerUid: string): Promise<string[]> {
-  const followsSnap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.follows),
-      where('followerUid', '==', viewerUid),
-      limit(100)
-    )
+  const followsSnap = await withOperationTimeout(
+    getDocs(
+      query(
+        collection(db, COLLECTION_NAMES.follows),
+        where('followerUid', '==', viewerUid),
+        limit(100)
+      )
+    ),
+    5_500,
+    'Timed out loading followed accounts.'
   );
   return followsSnap.docs
     .map((item) => (item.data() as FollowEdge).targetUid)
@@ -2335,13 +2417,9 @@ export async function fetchCommunityFeedPage(input: {
 
   const runFetch = async (): Promise<CommunityFeedPageResult> => {
     try {
-      let followedUids = input.followedUids;
-      if (input.viewerUid && isValidFirestoreId(input.viewerUid) && !followedUids) {
-        followedUids = await fetchViewerFollowedUidList(input.viewerUid).catch(
-          () => [] as string[]
-        );
-      }
-      const resolvedFollowedUids = followedUids ?? [];
+      const shouldFetchFollows = Boolean(
+        input.viewerUid && isValidFirestoreId(input.viewerUid) && !input.followedUids
+      );
 
       if (input.tab === 'following') {
         if (!input.viewerUid || !isValidFirestoreId(input.viewerUid)) {
@@ -2353,6 +2431,13 @@ export async function fetchCommunityFeedPage(input: {
             followedUids: [],
           };
         }
+        const [resolvedFollowedUids, allPosts] = await Promise.all([
+          shouldFetchFollows
+            ? fetchViewerFollowedUidList(input.viewerUid).catch(() => [] as string[])
+            : Promise.resolve(input.followedUids ?? []),
+          fetchPublishedPostsPoolNoIndex(),
+        ]);
+
         if (resolvedFollowedUids.length === 0) {
           return {
             items: [],
@@ -2364,7 +2449,6 @@ export async function fetchCommunityFeedPage(input: {
         }
 
         const followedSet = new Set(resolvedFollowedUids);
-        const allPosts = await fetchPublishedPostsPoolNoIndex();
         const allMatching = sortLatestCommunityPosts(
           allPosts.filter((post) => followedSet.has(post.ownerUID))
         );
@@ -2388,33 +2472,101 @@ export async function fetchCommunityFeedPage(input: {
         };
       }
 
-      // 'latest' or 'for-you'
-      const allPosts = await fetchPublishedPostsPoolNoIndex();
-      const allAuthorMap =
-        input.tab === 'for-you'
-          ? await fetchPublicProfileProjectionsByUids(
-              allPosts.map((p) => p.ownerUID)
-            )
-          : null;
-      const ordered =
-        input.tab === 'latest'
-          ? sortLatestCommunityPosts(allPosts)
-          : rankForYouCommunityPosts(allPosts, {
-              ...input.rankingOptions,
-              followedUids: new Set(resolvedFollowedUids),
-              authorMap: allAuthorMap ?? undefined,
-            });
-      const page = sliceWithOffsetCursor(ordered, pageSize, offset);
-      const authorMap =
-        allAuthorMap ??
-        (await fetchPublicProfileProjectionsByUids(
+      // 'latest' or 'for-you': fetch posts pool and followed UIDs concurrently
+      const [resolvedFollowedUids, allPosts] = await Promise.all([
+        shouldFetchFollows && input.viewerUid
+          ? fetchViewerFollowedUidList(input.viewerUid).catch(() => [] as string[])
+          : Promise.resolve(input.followedUids ?? []),
+        fetchPublishedPostsPoolNoIndex(),
+      ]);
+
+      if (input.tab === 'latest') {
+        const ordered = sortLatestCommunityPosts(allPosts);
+        const page = sliceWithOffsetCursor(ordered, pageSize, offset);
+        const authorMap = await fetchPublicProfileProjectionsByUids(
           page.items.map((p) => p.ownerUID)
-        ));
+        );
+        return {
+          items: page.items
+            .map((post) => ({
+              post,
+              author: authorMap.get(post.ownerUID) ?? null,
+            }))
+            .filter(
+              (entry) => !entry.author || entry.author.accountStatus !== 'suspended'
+            ),
+          nextCursor:
+            page.nextOffset !== null
+              ? { mode: 'offset', offset: page.nextOffset }
+              : null,
+          hasMore: page.hasMore,
+          followingCount: resolvedFollowedUids.length,
+          followedUids: resolvedFollowedUids,
+        };
+      }
+
+      // 'for-you': seed ranking with already-cached projections synchronously,
+      // then resolve only the candidate slice authors instead of fanning out to all 2400 posts.
+      const cachedAuthorMap = new Map<string, PublicProfileProjection>();
+      for (const post of allPosts) {
+        const cachedProj = getCachedPublicProfileProjection(post.ownerUID);
+        if (cachedProj) {
+          cachedAuthorMap.set(post.ownerUID, cachedProj);
+        }
+      }
+
+      const followedSet = new Set(resolvedFollowedUids);
+      const initialOrdered = rankForYouCommunityPosts(allPosts, {
+        ...input.rankingOptions,
+        followedUids: followedSet,
+        authorMap: cachedAuthorMap,
+      });
+
+      const candidateLimit = Math.max(offset + pageSize * 3, 32);
+      const candidateAuthors = initialOrdered
+        .slice(0, candidateLimit)
+        .map((p) => p.ownerUID);
+      const sliceAuthorMap = await fetchPublicProfileProjectionsByUids(
+        candidateAuthors
+      );
+      sliceAuthorMap.forEach((proj, uid) => cachedAuthorMap.set(uid, proj));
+
+      const refinedOrdered = rankForYouCommunityPosts(allPosts, {
+        ...input.rankingOptions,
+        followedUids: followedSet,
+        authorMap: cachedAuthorMap,
+      });
+      const page = sliceWithOffsetCursor(refinedOrdered, pageSize, offset);
+      const pageMissingUids = page.items
+        .map((p) => p.ownerUID)
+        .filter((uid) => !cachedAuthorMap.has(uid));
+      if (pageMissingUids.length > 0) {
+        const extraMap = await fetchPublicProfileProjectionsByUids(pageMissingUids);
+        extraMap.forEach((proj, uid) => cachedAuthorMap.set(uid, proj));
+      }
+
+      // Warm remaining uncached author projections asynchronously in background
+      if (offset === 0) {
+        const remainingUids = refinedOrdered
+          .slice(candidateLimit, candidateLimit + 40)
+          .map((p) => p.ownerUID)
+          .filter((uid) => !cachedAuthorMap.has(uid));
+        if (remainingUids.length > 0) {
+          void fetchPublicProfileProjectionsByUids(remainingUids).catch(
+            () => undefined
+          );
+        }
+      }
+
       return {
-        items: page.items.map((post) => ({
-          post,
-          author: authorMap.get(post.ownerUID) ?? null,
-        })),
+        items: page.items
+          .map((post) => ({
+            post,
+            author: cachedAuthorMap.get(post.ownerUID) ?? null,
+          }))
+          .filter(
+            (entry) => !entry.author || entry.author.accountStatus !== 'suspended'
+          ),
         nextCursor:
           page.nextOffset !== null
             ? { mode: 'offset', offset: page.nextOffset }
@@ -2700,22 +2852,40 @@ export interface NotificationSubscriptionSnapshot {
 }
 
 export async function fetchPrivateUserData(
-  uid: string
+  uid: string,
+  options: { forceRefresh?: boolean } = {}
 ): Promise<PrivateUserData | null> {
   if (!isValidFirestoreId(uid)) return null;
-  try {
-    const snap = await getDoc(doc(db, COLLECTION_NAMES.privateUserData, uid));
-    return snap.exists() ? (snap.data() as PrivateUserData) : null;
-  } catch (error) {
-    if (isFirebaseErrorCode(error, 'permission-denied')) {
-      return null;
-    }
-    handleFirestoreError(
-      error,
-      OperationType.GET,
-      `${COLLECTION_NAMES.privateUserData}/${uid}`
-    );
+  const cached = privateUserDataCache.get(uid);
+  if (
+    !options.forceRefresh &&
+    cached &&
+    Date.now() - cached.fetchedAt < PRIVATE_USER_DATA_TTL_MS
+  ) {
+    return cached.data;
   }
+
+  return foundationSingleFlight.run(`priv:${uid}`, async () => {
+    try {
+      const snap = await withOperationTimeout(
+        getDoc(doc(db, COLLECTION_NAMES.privateUserData, uid)),
+        5_000,
+        'Timed out loading private account settings.'
+      );
+      const data = snap.exists() ? (snap.data() as PrivateUserData) : null;
+      privateUserDataCache.set(uid, { data, fetchedAt: Date.now() });
+      return data;
+    } catch (error) {
+      if (isFirebaseErrorCode(error, 'permission-denied')) {
+        return null;
+      }
+      handleFirestoreError(
+        error,
+        OperationType.GET,
+        `${COLLECTION_NAMES.privateUserData}/${uid}`
+      );
+    }
+  });
 }
 
 export async function updateNotificationPreferences(
@@ -2754,6 +2924,7 @@ export async function updateNotificationPreferences(
         'Initialize your member profile before saving notification preferences.'
       );
     }
+    privateUserDataCache.delete(uid);
     return normalized;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -2794,6 +2965,7 @@ export async function updatePrivateUserInterests(
     } else {
       throw new Error('Initialize your member profile before saving feed topics.');
     }
+    privateUserDataCache.delete(uid);
     return normalized;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

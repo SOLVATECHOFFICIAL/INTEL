@@ -68,10 +68,16 @@ export async function fetchCollectionDocsPaginated<T = Record<string, unknown>>(
 
     const snap = await withOperationTimeout(
       getDocs(query(collection(db, options.collectionName), ...constraints)),
-      12_000,
+      10_000,
       'Loading took longer than expected. Please check your connection and try again.'
-    );
-    if (snap.empty) {
+    ).catch((err) => {
+      if (collectedDocs.length > 0) {
+        truncated = true;
+        return null;
+      }
+      throw err;
+    });
+    if (!snap || snap.empty) {
       break;
     }
 
@@ -97,6 +103,8 @@ interface ShortCollectionCacheEntry {
   fetchedAt: number;
   docs: QueryDocumentSnapshot<DocumentData>[];
   items: unknown[];
+  maxDocs: number;
+  truncated: boolean;
 }
 
 const SHORT_CACHE_TTL_MS = 20_000;
@@ -181,18 +189,35 @@ export async function fetchSingleFieldCollectionCached<
   options: PaginatedNoIndexFetchOptions & { cacheTtlMs?: number }
 ): Promise<PaginatedNoIndexResult<T>> {
   const ttl = options.cacheTtlMs ?? SHORT_CACHE_TTL_MS;
+  const reqMaxDocs = Math.max(25, options.maxDocs ?? 2400);
   const filterKey = options.filter
     ? `${options.filter.field}:${options.filter.op}:${JSON.stringify(options.filter.value)}`
     : 'all';
-  const cacheKey = `${options.collectionName}:${filterKey}:${options.maxDocs ?? 2400}`;
+  const baseKey = `${options.collectionName}:${filterKey}`;
+  const cacheKey = `${baseKey}:${reqMaxDocs}`;
+  const now = Date.now();
 
-  const cached = shortCollectionCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < ttl) {
+  const exactCached = shortCollectionCache.get(cacheKey);
+  if (exactCached && now - exactCached.fetchedAt < ttl) {
     return {
-      docs: cached.docs,
-      items: cached.items as T[],
-      truncated: false,
+      docs: exactCached.docs,
+      items: exactCached.items as T[],
+      truncated: exactCached.truncated,
     };
+  }
+
+  for (const [existingKey, entry] of shortCollectionCache.entries()) {
+    if (!existingKey.startsWith(`${baseKey}:`)) continue;
+    if (now - entry.fetchedAt >= ttl) continue;
+    if (!entry.truncated || entry.maxDocs >= reqMaxDocs) {
+      const slicedDocs = entry.docs.slice(0, reqMaxDocs);
+      const slicedItems = entry.items.slice(0, reqMaxDocs) as T[];
+      return {
+        docs: slicedDocs,
+        items: slicedItems,
+        truncated: entry.items.length > reqMaxDocs ? true : entry.truncated,
+      };
+    }
   }
 
   return noIndexSingleFlight.run(cacheKey, async () => {
@@ -201,6 +226,8 @@ export async function fetchSingleFieldCollectionCached<
       fetchedAt: Date.now(),
       docs: fresh.docs,
       items: fresh.items,
+      maxDocs: reqMaxDocs,
+      truncated: fresh.truncated,
     });
     return fresh;
   });

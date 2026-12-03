@@ -826,6 +826,8 @@ export function getProfileSessionSnapshot(
     profileCache.delete(key);
     return null;
   }
+  profileCache.delete(key);
+  profileCache.set(key, entry);
   perfMetrics.recordHit('profile_ram');
   return entry;
 }
@@ -834,9 +836,13 @@ export function saveProfileSessionSnapshot(
   snapshot: ProfileSessionSnapshot
 ): void {
   const key = makeProfileKey(snapshot.viewerKey, snapshot.username);
-  if (profileCache.size > 30 && !profileCache.has(key)) {
+  if (profileCache.has(key)) {
+    profileCache.delete(key);
+  }
+  while (profileCache.size >= 120) {
     const oldest = profileCache.keys().next().value;
-    if (oldest) profileCache.delete(oldest);
+    if (!oldest) break;
+    profileCache.delete(oldest);
   }
   profileCache.set(key, snapshot);
 

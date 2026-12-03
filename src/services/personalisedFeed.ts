@@ -35,12 +35,8 @@ import {
 import { fetchPublicAnonymousFeedPage } from './firestoreFoundation';
 import { fetchPublishedOpportunities } from './adminDashboard';
 import { fetchPublishedCampusEvents } from './events';
-import {
-  fetchOwnedAnonymousEntries,
-  fetchViewerLikedPostIds,
-  fetchViewerSavedPostIds,
-} from './socialPosts';
-import { SingleFlightRegistry } from '../utils/cacheSync';
+import { fetchViewerInteractionSnapshot } from './socialPosts';
+import { SingleFlightRegistry, withOperationTimeout } from '../utils/cacheSync';
 import { registerPersonalisationInvalidator } from './cacheInvalidation';
 
 export type {
@@ -114,12 +110,16 @@ async function fetchActiveDirectoryMembers(maxItems = 50): Promise<{
   }
 
   return personalisationSingleFlight.run(`dir:${maxItems}`, async () => {
-    const snap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.users),
-        where('isHiddenFromDirectory', '==', false),
-        limit(maxItems)
-      )
+    const snap = await withOperationTimeout(
+      getDocs(
+        query(
+          collection(db, COLLECTION_NAMES.users),
+          where('isHiddenFromDirectory', '==', false),
+          limit(maxItems)
+        )
+      ),
+      6_500,
+      'Timed out loading member directory.'
     );
     const projections: PublicProfileProjection[] = [];
     const uidToUsernameLower = new Map<string, string>();
@@ -150,9 +150,21 @@ async function fetchPublicDiscoveryPools(): Promise<{
 
   return personalisationSingleFlight.run('discovery_pools', async () => {
     const [eventsRes, oppsRes, anonPageRes] = await Promise.allSettled([
-      fetchPublishedCampusEvents(),
-      fetchPublishedOpportunities(),
-      fetchPublicAnonymousFeedPage({ pageSize: 20 }),
+      withOperationTimeout(
+        fetchPublishedCampusEvents(),
+        6_500,
+        'Timed out loading events.'
+      ),
+      withOperationTimeout(
+        fetchPublishedOpportunities(),
+        6_500,
+        'Timed out loading opportunities.'
+      ),
+      withOperationTimeout(
+        fetchPublicAnonymousFeedPage({ pageSize: 20 }),
+        6_500,
+        'Timed out loading anonymous posts.'
+      ),
     ]);
 
     const pools = {
@@ -183,7 +195,13 @@ async function fetchSamplePostsByIds(
   );
   if (validIds.length === 0) return [];
   const results = await Promise.allSettled(
-    validIds.map((id) => getDoc(doc(db, COLLECTION_NAMES.posts, id)))
+    validIds.map((id) =>
+      withOperationTimeout(
+        getDoc(doc(db, COLLECTION_NAMES.posts, id)),
+        4_500,
+        'Timed out loading sample post.'
+      )
+    )
   );
   const posts: CommunityPost[] = [];
   for (const res of results) {
@@ -236,34 +254,14 @@ export async function loadPersonalisationContextAndDiscovery(input: {
     membersRes,
     poolsRes,
     interactedPostsRes,
-    likedEventsRes,
-    savedEventsRes,
-    savedOppsRes,
-    likedAnonRes,
-    savedAnonRes,
-    ownedAnonRes,
+    viewerInteractionsRes,
   ] = await Promise.allSettled([
     fetchActiveDirectoryMembers(50),
     fetchPublicDiscoveryPools(),
     fetchSamplePostsByIds(interactedPostIds, 12),
     viewerUid
-      ? fetchViewerLikedPostIds('events', viewerUid)
-      : Promise.resolve(new Set<string>()),
-    viewerUid
-      ? fetchViewerSavedPostIds('events', viewerUid)
-      : Promise.resolve(new Set<string>()),
-    viewerUid
-      ? fetchViewerSavedPostIds('opportunities', viewerUid)
-      : Promise.resolve(new Set<string>()),
-    viewerUid
-      ? fetchViewerLikedPostIds('anonymousPosts', viewerUid)
-      : Promise.resolve(new Set<string>()),
-    viewerUid
-      ? fetchViewerSavedPostIds('anonymousPosts', viewerUid)
-      : Promise.resolve(new Set<string>()),
-    viewerUid
-      ? fetchOwnedAnonymousEntries(viewerUid)
-      : Promise.resolve({ postIds: new Set<string>(), commentIds: new Set<string>() }),
+      ? fetchViewerInteractionSnapshot(viewerUid)
+      : Promise.resolve(null),
   ]);
 
   const memberPool =
@@ -280,24 +278,29 @@ export async function loadPersonalisationContextAndDiscovery(input: {
   const interactedPosts =
     interactedPostsRes.status === 'fulfilled' ? interactedPostsRes.value : [];
 
-  const likedEventIds =
-    likedEventsRes.status === 'fulfilled'
-      ? likedEventsRes.value
-      : new Set<string>();
-  const savedEventIds =
-    savedEventsRes.status === 'fulfilled'
-      ? savedEventsRes.value
-      : new Set<string>();
-  const savedOpportunityIds =
-    savedOppsRes.status === 'fulfilled' ? savedOppsRes.value : new Set<string>();
-  const likedAnonIds =
-    likedAnonRes.status === 'fulfilled' ? likedAnonRes.value : new Set<string>();
-  const savedAnonIds =
-    savedAnonRes.status === 'fulfilled' ? savedAnonRes.value : new Set<string>();
-  const ownedAnon =
-    ownedAnonRes.status === 'fulfilled'
-      ? ownedAnonRes.value
-      : { postIds: new Set<string>(), commentIds: new Set<string>() };
+  const viewerSnap =
+    viewerInteractionsRes.status === 'fulfilled'
+      ? viewerInteractionsRes.value
+      : null;
+
+  const likedEventIds = viewerSnap
+    ? new Set(viewerSnap.likedByCollection.events)
+    : new Set<string>();
+  const savedEventIds = viewerSnap
+    ? new Set(viewerSnap.savedByCollection.events)
+    : new Set<string>();
+  const savedOpportunityIds = viewerSnap
+    ? new Set(viewerSnap.savedByCollection.opportunities)
+    : new Set<string>();
+  const likedAnonIds = viewerSnap
+    ? new Set(viewerSnap.likedByCollection.anonymousPosts)
+    : new Set<string>();
+  const savedAnonIds = viewerSnap
+    ? new Set(viewerSnap.savedByCollection.anonymousPosts)
+    : new Set<string>();
+  const ownedAnon = viewerSnap
+    ? viewerSnap.ownedAnonymous
+    : { postIds: new Set<string>(), commentIds: new Set<string>() };
 
   const interactedEvents = events.filter(
     (evt) => likedEventIds.has(evt.id) || savedEventIds.has(evt.id)

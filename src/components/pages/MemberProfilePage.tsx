@@ -29,6 +29,7 @@ import {
 } from '../../config/anonymousBackgrounds';
 import { buildProfileShareUrl } from '../../config/site';
 import { useFirebase } from '../../context/firebaseContext';
+import { preloadFriendProfilesFromSearch } from '../../services/backgroundPreloader';
 import {
   fetchFollowDirectoryPage,
   fetchFreshMemberPresenceSnapshot,
@@ -1034,6 +1035,25 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
       window.clearInterval(timer);
     };
   }, [followModalKind]);
+
+  useEffect(() => {
+    if (followModalList && followModalList.length > 0) {
+      preloadFriendProfilesFromSearch({
+        members: followModalList,
+        viewerUid: user?.uid ?? null,
+        maxProfiles: 40,
+      });
+    }
+  }, [followModalList, user?.uid]);
+
+  useEffect(() => {
+    if (!bundle?.likedPosts || bundle.likedPosts.length === 0) return;
+    preloadFriendProfilesFromSearch({
+      usernames: bundle.likedPosts.slice(0, 8).map((entry) => entry.author?.username),
+      viewerUid: user?.uid ?? null,
+      maxProfiles: 8,
+    });
+  }, [bundle?.likedPosts, user?.uid]);
 
   const openFollowModal = (kind: 'followers' | 'following') => {
     setFollowModalList(null);

@@ -47,6 +47,7 @@ import {
   serializeRecordMap,
   SingleFlightRegistry,
   stripFirestoreCursor,
+  withOperationTimeout,
 } from '../utils/cacheSync';
 import {
   fetchPublishedCollectionCached,
@@ -65,11 +66,7 @@ import {
   readPersistentContent,
   writePersistentContent,
 } from './persistentCache';
-import {
-  fetchOwnedAnonymousEntries,
-  fetchViewerLikedPostIds,
-  fetchViewerSavedPostIds,
-} from './socialPosts';
+import { fetchViewerInteractionSnapshot } from './socialPosts';
 
 export type SearchCollectionKey =
   | 'posts'
@@ -418,7 +415,11 @@ async function resolveUidForSearchUsername(
     if (visited.has(current) || !USERNAME_HANDLE_REGEX.test(current)) break;
     visited.add(current);
     try {
-      const snap = await getDoc(doc(db, COLLECTION_NAMES.usernames, current));
+      const snap = await withOperationTimeout(
+        getDoc(doc(db, COLLECTION_NAMES.usernames, current)),
+        4_000,
+        'Timed out resolving username.'
+      );
       if (!snap.exists()) return null;
       const data = snap.data() as {
         ownerUID?: string;
@@ -500,45 +501,57 @@ export async function refreshPeopleProjections(
     };
   }
 
-  const targets = members.slice(0, 24);
+  const targets = members.slice(0, 40);
   const removedUsernames = new Set<string>();
   const resolvedByLower = new Map<string, PublicProfileProjection>();
 
-  await Promise.all(
-    targets.map(async (member) => {
-      const lower = member.username.trim().toLowerCase();
-      if (!lower) return;
-      const uid = await resolveUidForSearchUsername(lower);
-      if (!uid) {
-        return;
-      }
-      try {
-        const userRef = doc(db, COLLECTION_NAMES.users, uid);
-        let snap;
+  const CONCURRENCY = 8;
+  for (let i = 0; i < targets.length; i += CONCURRENCY) {
+    const chunk = targets.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (member) => {
+        const lower = member.username.trim().toLowerCase();
+        if (!lower) return;
+        const uid = await resolveUidForSearchUsername(lower);
+        if (!uid) {
+          return;
+        }
         try {
-          snap = await getDocFromServer(userRef);
-        } catch {
-          snap = await getDoc(userRef);
+          const userRef = doc(db, COLLECTION_NAMES.users, uid);
+          let snap;
+          try {
+            snap = await withOperationTimeout(
+              getDocFromServer(userRef),
+              4_000,
+              'Timed out fetching member profile.'
+            );
+          } catch {
+            snap = await withOperationTimeout(
+              getDoc(userRef),
+              4_000,
+              'Timed out fetching member profile.'
+            );
+          }
+          if (!snap.exists()) {
+            removedUsernames.add(lower);
+            return;
+          }
+          const profile = snap.data() as PublicUserProfile;
+          if (profile.isHiddenFromDirectory || profile.accountStatus !== 'active') {
+            removedUsernames.add(lower);
+            return;
+          }
+          const fresh = sanitizePublicProfileProjection(profile);
+          cacheDiscoveredUserProfile(profile);
+          resolvedByLower.set(lower, fresh);
+        } catch (err) {
+          if (isFirebaseErrorCode(err, 'permission-denied')) {
+            removedUsernames.add(lower);
+          }
         }
-        if (!snap.exists()) {
-          removedUsernames.add(lower);
-          return;
-        }
-        const profile = snap.data() as PublicUserProfile;
-        if (profile.isHiddenFromDirectory || profile.accountStatus !== 'active') {
-          removedUsernames.add(lower);
-          return;
-        }
-        const fresh = sanitizePublicProfileProjection(profile);
-        cacheDiscoveredUserProfile(profile);
-        resolvedByLower.set(lower, fresh);
-      } catch (err) {
-        if (isFirebaseErrorCode(err, 'permission-denied')) {
-          removedUsernames.add(lower);
-        }
-      }
-    })
-  );
+      })
+    );
+  }
 
   let updatedAny = removedUsernames.size > 0;
   const items: PublicProfileProjection[] = [];
@@ -1084,52 +1097,21 @@ export async function fetchSearchViewerInteractions(
     };
   }
 
-  const [
-    likedPostIds,
-    savedPostIds,
-    likedUpdateIds,
-    savedUpdateIds,
-    likedAnonIds,
-    savedAnonIds,
-    ownedAnon,
-    likedEventIds,
-    savedEventIds,
-    savedOpportunityIds,
-  ] = await Promise.all([
-    fetchViewerLikedPostIds('posts', viewerUid).catch(() => new Set<string>()),
-    fetchViewerSavedPostIds('posts', viewerUid).catch(() => new Set<string>()),
-    fetchViewerLikedPostIds('updates', viewerUid).catch(() => new Set<string>()),
-    fetchViewerSavedPostIds('updates', viewerUid).catch(() => new Set<string>()),
-    fetchViewerLikedPostIds('anonymousPosts', viewerUid).catch(
-      () => new Set<string>()
-    ),
-    fetchViewerSavedPostIds('anonymousPosts', viewerUid).catch(
-      () => new Set<string>()
-    ),
-    fetchOwnedAnonymousEntries(viewerUid).catch(() => ({
-      postIds: new Set<string>(),
-      commentIds: new Set<string>(),
-    })),
-    fetchViewerLikedPostIds('events', viewerUid).catch(() => new Set<string>()),
-    fetchViewerSavedPostIds('events', viewerUid).catch(() => new Set<string>()),
-    fetchViewerSavedPostIds('opportunities', viewerUid).catch(
-      () => new Set<string>()
-    ),
-  ]);
+  const snap = await fetchViewerInteractionSnapshot(viewerUid);
 
   return {
     viewerUid,
-    likedPostIds,
-    savedPostIds,
-    likedUpdateIds,
-    savedUpdateIds,
-    likedAnonIds,
-    savedAnonIds,
-    ownedAnonPostIds: ownedAnon.postIds,
-    ownedAnonCommentIds: ownedAnon.commentIds,
-    likedEventIds,
-    savedEventIds,
-    savedOpportunityIds,
+    likedPostIds: new Set(snap.likedByCollection.posts),
+    savedPostIds: new Set(snap.savedByCollection.posts),
+    likedUpdateIds: new Set(snap.likedByCollection.updates),
+    savedUpdateIds: new Set(snap.savedByCollection.updates),
+    likedAnonIds: new Set(snap.likedByCollection.anonymousPosts),
+    savedAnonIds: new Set(snap.savedByCollection.anonymousPosts),
+    ownedAnonPostIds: new Set(snap.ownedAnonymous.postIds),
+    ownedAnonCommentIds: new Set(snap.ownedAnonymous.commentIds),
+    likedEventIds: new Set(snap.likedByCollection.events),
+    savedEventIds: new Set(snap.savedByCollection.events),
+    savedOpportunityIds: new Set(snap.savedByCollection.opportunities),
     loadedForUid: viewerUid,
   };
 }
