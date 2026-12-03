@@ -205,6 +205,12 @@ function sortCommunityPosts(items: CommunityPost[]): CommunityPost[] {
   });
 }
 
+export function getUsernameReservationOwnerUid(
+  reservation: (Partial<UsernameReservation> & { uid?: string }) | null | undefined
+): string {
+  return reservation?.ownerUID?.trim() || reservation?.uid?.trim() || '';
+}
+
 export async function checkUsernameAvailability(
   username: string,
   currentUid?: string,
@@ -226,8 +232,9 @@ export async function checkUsernameAvailability(
     if (!snap.exists()) {
       return { available: true, normalized };
     }
-    const reservation = snap.data() as UsernameReservation;
-    if (currentUid && reservation.ownerUID === currentUid) {
+    const reservation = snap.data() as Partial<UsernameReservation> & { uid?: string };
+    const reservationOwnerUid = getUsernameReservationOwnerUid(reservation);
+    if (currentUid && reservationOwnerUid === currentUid) {
       return {
         available: true,
         normalized,
@@ -1083,7 +1090,9 @@ export async function ensureDesignatedSupremeAdminAccountState(
         }
         const finalUsername =
           !freshUsernameSnap.exists() ||
-          (freshUsernameSnap.data() as UsernameReservation).ownerUID === user.uid
+          getUsernameReservationOwnerUid(
+            freshUsernameSnap.data() as Partial<UsernameReservation> & { uid?: string }
+          ) === user.uid
             ? candidateUsername
             : `intel_u_${user.uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16)}`;
         const finalUsernameRef = doc(db, COLLECTION_NAMES.usernames, finalUsername);
@@ -1268,14 +1277,21 @@ export async function updateMemberAccountProfileAndUsername(
       const oldUsernameSnap = oldUsernameRef ? await tx.get(oldUsernameRef) : null;
 
       if (newUsernameSnap.exists()) {
-        const existingRes = newUsernameSnap.data() as UsernameReservation;
-        if (existingRes.ownerUID !== uid) {
+        const existingRes = newUsernameSnap.data() as Partial<UsernameReservation> & {
+          uid?: string;
+        };
+        if (getUsernameReservationOwnerUid(existingRes) !== uid) {
           throw new DomainValidationError(
             `Username @${cleanUsername} is already claimed by another member.`
           );
         }
-        if (existingRes.isPrimary !== true || Boolean(existingRes.redirectToUsername)) {
+        if (
+          !existingRes.ownerUID ||
+          existingRes.isPrimary !== true ||
+          Boolean(existingRes.redirectToUsername)
+        ) {
           tx.update(newUsernameRef, {
+            ...(!existingRes.ownerUID ? { ownerUID: uid } : {}),
             isPrimary: true,
             redirectToUsername: '',
             updatedAt: serverTimestamp(),
@@ -1290,16 +1306,18 @@ export async function updateMemberAccountProfileAndUsername(
         });
       }
 
-      if (
-        oldUsernameRef &&
-        oldUsernameSnap?.exists() &&
-        (oldUsernameSnap.data() as UsernameReservation).ownerUID === uid
-      ) {
-        tx.update(oldUsernameRef, {
-          isPrimary: false,
-          redirectToUsername: cleanUsername,
-          updatedAt: serverTimestamp(),
-        });
+      if (oldUsernameRef && oldUsernameSnap?.exists()) {
+        const oldRes = oldUsernameSnap.data() as Partial<UsernameReservation> & {
+          uid?: string;
+        };
+        if (getUsernameReservationOwnerUid(oldRes) === uid) {
+          tx.update(oldUsernameRef, {
+            ...(!oldRes.ownerUID ? { ownerUID: uid } : {}),
+            isPrimary: false,
+            redirectToUsername: cleanUsername,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
 
       const nextShowWhatsappPublicly =
@@ -1525,7 +1543,7 @@ async function resolveUsernameToUidInternal(
       if (!snap.exists()) {
         return null;
       }
-      const data = snap.data() as UsernameReservation;
+      const data = snap.data() as Partial<UsernameReservation> & { uid?: string };
       if (
         data.redirectToUsername &&
         isValidUsername(data.redirectToUsername) &&
@@ -1534,8 +1552,12 @@ async function resolveUsernameToUidInternal(
         current = data.redirectToUsername;
         continue;
       }
+      const resolvedUid = getUsernameReservationOwnerUid(data);
+      if (!resolvedUid) {
+        return null;
+      }
       return {
-        uid: data.ownerUID,
+        uid: resolvedUid,
         resolvedUsername: current,
         redirectedFrom: current !== initialUsername ? initialUsername : undefined,
       };
@@ -3861,7 +3883,12 @@ export async function deleteOwnMemberFirestoreData(uid: string): Promise<void> {
   for (const uname of usernameCandidates) {
     const uRef = doc(db, COLLECTION_NAMES.usernames, uname);
     const uSnap = await getDoc(uRef);
-    if (uSnap.exists() && (uSnap.data() as UsernameReservation).ownerUID === uid) {
+    if (
+      uSnap.exists() &&
+      getUsernameReservationOwnerUid(
+        uSnap.data() as Partial<UsernameReservation> & { uid?: string }
+      ) === uid
+    ) {
       deleteRefs.push(uRef);
     }
   }

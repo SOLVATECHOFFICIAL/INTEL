@@ -1166,3 +1166,73 @@ test('Both designated Supreme Admins (lasuedintel@gmail.com and awoyinfasolomon1
   assert.match(notificationsBlock, /allow delete: if isValidId\(notificationId\) && \(\s*isSupremeAdmin\(\) \|\|/);
 });
 
+test('Universal profile updates tolerate legacy uid usernames and partial privateUserData saves without admin locks', () => {
+  assert.match(
+    rulesText,
+    /function isUsernameOwnedBy\(data, uid\)\s*\{\s*return \('ownerUID' in data && data\.ownerUID == uid\) \|\|\s*\(!\('ownerUID' in data\) && 'uid' in data && data\.uid == uid\);/
+  );
+  assert.match(rulesText, /function isValidPrivateUserFieldPatch\(data, prev\)/);
+
+  const usernamesBlock = rulesText.slice(
+    rulesText.indexOf('match /usernames/{username}'),
+    rulesText.indexOf('match /posts/{postId}')
+  );
+  assert.match(usernamesBlock, /isUsernameOwnedBy\(existing\(\), request\.auth\.uid\)/);
+  assert.match(usernamesBlock, /affectedKeys\(\)\.hasOnly\(\['ownerUID', 'username', 'isPrimary', 'redirectToUsername', 'updatedAt'\]\)/);
+
+  const usersBlock = rulesText.slice(
+    rulesText.indexOf('match /users/{userId}'),
+    rulesText.indexOf('match /privateUserData/{userId}')
+  );
+  assert.match(usersBlock, /allow list:[\s\S]*!\('isHiddenFromDirectory' in existing\(\)\) \|\| existing\(\)\.isHiddenFromDirectory == false/);
+  assert.match(usersBlock, /isValidUserProfileFieldPatch\(incoming\(\), existing\(\)\)/);
+});
+
+test('Badge-tier privilege checks safely guard role keys, support dual-verified moderators, and allow marketplace seller metadata edits', () => {
+  assert.match(
+    rulesText,
+    /function isModerator\(\)[\s\S]*'role' in roleDoc\(request\.auth\.uid\) &&[\s\S]*roleDoc\(request\.auth\.uid\)\.role == 'moderator'/
+  );
+  assert.match(
+    rulesText,
+    /function isVerifiedMember\(\)[\s\S]*roleDoc\(request\.auth\.uid\)\.role == 'verified' \|\|[\s\S]*\(roleDoc\(request\.auth\.uid\)\.role == 'moderator' &&[\s\S]*roleDoc\(request\.auth\.uid\)\.isVerified == true\)/
+  );
+  assert.match(
+    rulesText,
+    /function isValidPublishRoleUserData\(uData, rData\)[\s\S]*'role' in rData &&[\s\S]*rData\.role in \['moderator', 'verified'\] &&[\s\S]*\(!\('badge' in rData\) \|\| rData\.badge == rData\.role\)/
+  );
+
+  const marketplaceBlock = rulesText.slice(
+    rulesText.indexOf('match /marketplaceListings/{listingId}'),
+    rulesText.indexOf('// PART 3B')
+  );
+  assert.match(
+    marketplaceBlock,
+    /affectedKeys\(\)\.hasOnly\(\['title', 'description', 'category', 'whatsappNumber', 'price', 'quantity', 'mediaItems', 'updatedAt'\]\)/
+  );
+  assert.match(
+    marketplaceBlock,
+    /affectedKeys\(\)\.hasOnly\(\['title', 'description', 'category', 'whatsappNumber', 'price', 'quantity', 'mediaItems', 'status', 'visibility', 'expiresAt', 'updatedAt'\]\)/
+  );
+});
+
+test('Universal active-member permissions allow anonymous posting and all interactions while keeping official campus publishing Supreme-Admin-only', () => {
+  const anonPostsBlock = rulesText.slice(
+    rulesText.indexOf('match /anonymousPosts/{postId}'),
+    rulesText.indexOf('match /anonymousComments/{commentId}')
+  );
+  assert.match(anonPostsBlock, /allow create: if isValidId\(postId\) && \(\s*isSupremeAdmin\(\) \|\| \(\s*isActiveSignedInUser\(\)/);
+
+  const updatesBlock = rulesText.slice(
+    rulesText.indexOf('match /updates/{updateId}'),
+    rulesText.indexOf('match /adminUpdateMappings/{updateId}')
+  );
+  assert.match(updatesBlock, /allow create: if isValidId\(updateId\) && isSupremeAdmin\(\)/);
+  assert.match(updatesBlock, /allow delete: if isValidId\(updateId\) && isSupremeAdmin\(\);/);
+
+  const savedBlock = rulesText.slice(
+    rulesText.indexOf('match /savedPosts/{savedId}'),
+    rulesText.indexOf('match /marketplaceListings/{listingId}')
+  );
+  assert.match(savedBlock, /allow create: if isValidId\(savedId\) &&[\s\S]*isActiveSignedInUser\(\)/);
+});

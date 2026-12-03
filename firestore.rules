@@ -8,7 +8,11 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // PART 1: SHARED AUTH, ROLE LOCKS & VALIDATION SCHEMAS
+    // PART 1: SHARED AUTH, BADGE PRIVILEGE LOCKS & VALIDATION BLUEPRINTS
+    //   - Universal active-member checks for profile updates, anonymous posting,
+    //     likes/reactions, saves/bookmarks, comments/replies, follows, and views
+    //   - Strict role/badge privilege gates for Verified, Moderator, and
+    //     Designated Supreme Admin tiers
     // =========================================================================
     function isValidId(id) {
       let val = id;
@@ -98,6 +102,7 @@ service cloud.firestore {
       return isActiveSignedInUser() &&
         hasRoleDoc(request.auth.uid) &&
         (!('isPermanentOwner' in roleDoc(request.auth.uid)) || roleDoc(request.auth.uid).isPermanentOwner == false) &&
+        'role' in roleDoc(request.auth.uid) &&
         roleDoc(request.auth.uid).role == 'moderator';
     }
 
@@ -105,7 +110,12 @@ service cloud.firestore {
       return isActiveSignedInUser() &&
         hasRoleDoc(request.auth.uid) &&
         (!('isPermanentOwner' in roleDoc(request.auth.uid)) || roleDoc(request.auth.uid).isPermanentOwner == false) &&
-        roleDoc(request.auth.uid).role == 'verified';
+        'role' in roleDoc(request.auth.uid) && (
+          roleDoc(request.auth.uid).role == 'verified' ||
+          (roleDoc(request.auth.uid).role == 'moderator' &&
+            'isVerified' in roleDoc(request.auth.uid) &&
+            roleDoc(request.auth.uid).isVerified == true)
+        );
     }
 
     function currentRoleString() {
@@ -120,13 +130,11 @@ service cloud.firestore {
     }
 
     function isValidPublishRoleUserData(uData, rData) {
-      let r = rData.role;
-      let b = rData.badge;
       return (!('accountStatus' in uData) || uData.accountStatus == 'active') &&
         (!('isPermanentOwner' in rData) || rData.isPermanentOwner == false) &&
-        r in ['moderator', 'verified'] &&
-        b == r &&
-        (!('badge' in uData) || uData.badge == b);
+        'role' in rData &&
+        rData.role in ['moderator', 'verified'] &&
+        (!('badge' in rData) || rData.badge == rData.role);
     }
 
     function isValidPublishRoleAndBadge(uid) {
@@ -162,6 +170,11 @@ service cloud.firestore {
           data.authorRole == roleDoc(uid).role
         )
       );
+    }
+
+    function isUsernameOwnedBy(data, uid) {
+      return ('ownerUID' in data && data.ownerUID == uid) ||
+        (!('ownerUID' in data) && 'uid' in data && data.uid == uid);
     }
 
     function isReservedUsername(username) {
@@ -404,7 +417,11 @@ service cloud.firestore {
           data.username.matches('^[a-z0-9_]+$') &&
           (('username' in prev && data.username == prev.username) || isDesignatedSupremeAdminEmail() || !isReservedUsername(data.username)) &&
           existsAfter(/databases/$(database)/documents/usernames/$(data.username)) &&
-          getAfter(/databases/$(database)/documents/usernames/$(data.username)).data.ownerUID == request.auth.uid
+          (
+            ('ownerUID' in getAfter(/databases/$(database)/documents/usernames/$(data.username)).data &&
+              getAfter(/databases/$(database)/documents/usernames/$(data.username)).data.ownerUID == request.auth.uid) ||
+            isUsernameOwnedBy(getAfter(/databases/$(database)/documents/usernames/$(data.username)).data, request.auth.uid)
+          )
         )) &&
         (!changed.hasAny(['bio']) || isOptionalShortString(data, 'bio', 500)) &&
         (!changed.hasAny(['department']) || isOptionalShortString(data, 'department', 120)) &&
@@ -460,6 +477,41 @@ service cloud.firestore {
           (data.ownedAnonymousCommentIds.size() == 0 || (data.ownedAnonymousCommentIds[0] is string && data.ownedAnonymousCommentIds[0].size() <= 128))
         )) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateUserFieldPatch(data, prev) {
+      let changed = data.diff(prev).affectedKeys();
+      return changed.hasOnly([
+          'whatsappNumber', 'phoneNumber', 'ownedUsernames', 'authEmail',
+          'notificationPrefs', 'interestCategories',
+          'ownedAnonymousPostIds', 'ownedAnonymousCommentIds',
+          'showSupremeAdminBadge', 'updatedAt'
+        ]) &&
+        (!changed.hasAny(['authEmail']) || (data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 160)) &&
+        (!changed.hasAny(['phoneNumber']) || isOptionalShortString(data, 'phoneNumber', 24)) &&
+        (!changed.hasAny(['whatsappNumber']) || isOptionalShortString(data, 'whatsappNumber', 24)) &&
+        (!changed.hasAny(['notificationPrefs']) || data.notificationPrefs is map) &&
+        (!changed.hasAny(['showSupremeAdminBadge']) || data.showSupremeAdminBadge is bool) &&
+        (!changed.hasAny(['interestCategories']) || (
+          data.interestCategories is list &&
+          data.interestCategories.size() <= 20 &&
+          (data.interestCategories.size() == 0 || (data.interestCategories[0] is string && data.interestCategories[0].size() <= 64))
+        )) &&
+        (!changed.hasAny(['ownedUsernames']) || (
+          data.ownedUsernames is list &&
+          data.ownedUsernames.size() <= 20 &&
+          (data.ownedUsernames.size() == 0 || (data.ownedUsernames[0] is string && data.ownedUsernames[0].size() <= 32))
+        )) &&
+        (!changed.hasAny(['ownedAnonymousPostIds']) || (
+          data.ownedAnonymousPostIds is list &&
+          data.ownedAnonymousPostIds.size() <= 100 &&
+          (data.ownedAnonymousPostIds.size() == 0 || (data.ownedAnonymousPostIds[0] is string && data.ownedAnonymousPostIds[0].size() <= 128))
+        )) &&
+        (!changed.hasAny(['ownedAnonymousCommentIds']) || (
+          data.ownedAnonymousCommentIds is list &&
+          data.ownedAnonymousCommentIds.size() <= 200 &&
+          (data.ownedAnonymousCommentIds.size() == 0 || (data.ownedAnonymousCommentIds[0] is string && data.ownedAnonymousCommentIds[0].size() <= 128))
+        ));
     }
 
     function isValidPushSubscription(data, subscriptionId, userId) {
@@ -1273,9 +1325,11 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // PART 2: MEMBER RULES (Applies equally to Members, Verified, Moderators & Admins)
-    //   - Profiles, Follows/Unfollows, Campus Posts, Comments, Likes/Reactions,
-    //     Views, Bookmarks, Anonymous Unfiltered, Marketplace Sellers, Push & Notifications
+    // PART 2: UNIVERSAL MEMBER RULES (Applies equally to Every Signed-In Account:
+    //   Ordinary Members, Verified, Moderators, and Supreme Admins)
+    //   - Universal Self-Profile Updates & Username Registry (including legacy docs)
+    //   - Follows/Unfollows, Likes/Reactions, Bookmarks/Saves, Comments/Replies,
+    //     Views, Anonymous Unfiltered Posting, Marketplace Sellers, Push & Alerts
     // =========================================================================
 
     // 1. Public Profiles & Private User Data (Strict PII + Underground Privacy Shield)
@@ -1288,7 +1342,9 @@ service cloud.firestore {
         (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory != true) ||
         ('hasPublicActivity' in existing() && existing().hasPublicActivity == true)
       );
-      allow list: if existing().isHiddenFromDirectory == false || isUndergroundSupremeAdminEmail();
+      allow list: if !('isHiddenFromDirectory' in existing()) ||
+        existing().isHiddenFromDirectory == false ||
+        isUndergroundSupremeAdminEmail();
       allow create: if isValidId(userId) && (
         isSupremeAdmin() || (
           isSignedIn() &&
@@ -1304,7 +1360,7 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           existsAfter(/databases/$(database)/documents/usernames/$(incoming().username)) &&
-          getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.ownerUID == request.auth.uid
+          isUsernameOwnedBy(getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data, request.auth.uid)
         )
       );
       allow update: if isValidId(userId) && (
@@ -1375,7 +1431,7 @@ service cloud.firestore {
             (!('followingCount' in existing()) ? incoming().followingCount == 0 : incoming().followingCount == existing().followingCount) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['badge', 'isHiddenFromDirectory', 'accountStatus', 'followersCount', 'followingCount', 'updatedAt'])
           ) ||
-          // [MEMBER/ADMIN RULE] Narrow privacy visibility toggle (WhatsApp & online presence visibility)
+          // [UNIVERSAL SELF RULE] Narrow privacy visibility toggle (WhatsApp & online presence visibility for everyone)
           (isActiveSignedInUser() &&
             isOwnerOf(userId) &&
             incoming().diff(existing()).affectedKeys().hasAny(['showWhatsappPublicly', 'showOnlineStatus']) &&
@@ -1385,7 +1441,7 @@ service cloud.firestore {
             (!incoming().diff(existing()).affectedKeys().hasAny(['lastSeenAt']) || incoming().lastSeenAt == request.time) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['showWhatsappPublicly', 'showOnlineStatus', 'isOnline', 'lastSeenAt', 'updatedAt'])
           ) ||
-          // [MEMBER RULE] Instant real-time user presence heartbeat (Online / Last Seen, excluding underground stealth admin)
+          // [UNIVERSAL SELF RULE] Instant real-time user presence heartbeat (Online / Last Seen, excluding underground stealth admin)
           (isActiveSignedInUser() &&
             isOwnerOf(userId) &&
             !isUndergroundSupremeAdminEmail() &&
@@ -1394,7 +1450,7 @@ service cloud.firestore {
             incoming().lastSeenAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastSeenAt', 'updatedAt'])
           ) ||
-          // [MEMBER/ADMIN RULE] Narrow avatar/cover image upload or removal without failing on partial legacy profiles
+          // [UNIVERSAL SELF RULE] Avatar/cover photo upload or removal for every active user
           (isActiveSignedInUser() &&
             isOwnerOf(userId) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['photoUrl']) || isOptionalShortString(incoming(), 'photoUrl', 512)) &&
@@ -1405,13 +1461,13 @@ service cloud.firestore {
               'photoUrl', 'coverUrl', 'photoImageId', 'coverImageId', 'updatedAt'
             ])
           ) ||
-          // [MEMBER/ADMIN RULE] Safe field-level self-profile edit (supports legacy/partial user docs without allowing role, badge, status, or counter mutation)
+          // [UNIVERSAL SELF RULE] Field-level self-profile edit for every active user (works on partial/legacy profiles without mutating role, badge, status, or counters)
           (isActiveSignedInUser() &&
             isOwnerOf(userId) &&
             isValidUserProfileFieldPatch(incoming(), existing()) &&
             (!isUndergroundSupremeAdminEmail() || !incoming().diff(existing()).affectedKeys().hasAny(['hasPublicActivity']) || !('hasPublicActivity' in incoming()) || incoming().hasPublicActivity == false)
           ) ||
-          // [MEMBER RULE] Self-profile edits & avatar/cover image updates (enforces reserved username check only when username changes)
+          // [UNIVERSAL SELF RULE] Complete profile edit blueprint (enforces reserved username check only when username changes; supports legacy username ownership)
           (isActiveSignedInUser() &&
             isOwnerOf(userId) &&
             isValidPublicUserProfileEdit(incoming(), existing(), userId) &&
@@ -1424,7 +1480,7 @@ service cloud.firestore {
             ]) && (
               ('username' in existing() && incoming().username == existing().username) ||
               (existsAfter(/databases/$(database)/documents/usernames/$(incoming().username)) &&
-                getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.ownerUID == request.auth.uid)
+                isUsernameOwnedBy(getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data, request.auth.uid))
             )
           ) ||
           // [ADMIN RULE] Designated Supreme Admin governance updates (protects peer & Underground Supreme Admin; only assigns Verified/Moderator/Member)
@@ -1476,35 +1532,12 @@ service cloud.firestore {
               'ownedAnonymousPostIds', 'ownedAnonymousCommentIds',
               'showSupremeAdminBadge', 'updatedAt'
             ]) &&
-            (!('notificationPrefs' in incoming()) || incoming().notificationPrefs is map) &&
-            (!('showSupremeAdminBadge' in incoming()) || incoming().showSupremeAdminBadge is bool) &&
-            (!('interestCategories' in incoming()) || (
-              incoming().interestCategories is list &&
-              incoming().interestCategories.size() <= 20 &&
-              (incoming().interestCategories.size() == 0 || (incoming().interestCategories[0] is string && incoming().interestCategories[0].size() <= 64))
-            )) &&
-            (!('ownedAnonymousPostIds' in incoming()) || (
-              incoming().ownedAnonymousPostIds is list &&
-              incoming().ownedAnonymousPostIds.size() <= 100 &&
-              (incoming().ownedAnonymousPostIds.size() == 0 || (incoming().ownedAnonymousPostIds[0] is string && incoming().ownedAnonymousPostIds[0].size() <= 128))
-            )) &&
-            (!('ownedAnonymousCommentIds' in incoming()) || (
-              incoming().ownedAnonymousCommentIds is list &&
-              incoming().ownedAnonymousCommentIds.size() <= 200 &&
-              (incoming().ownedAnonymousCommentIds.size() == 0 || (incoming().ownedAnonymousCommentIds[0] is string && incoming().ownedAnonymousCommentIds[0].size() <= 128))
-            ))
+            isValidPrivateUserFieldPatch(incoming(), existing())
           ) ||
           (incoming().diff(existing()).affectedKeys().hasOnly([
               'whatsappNumber', 'phoneNumber', 'ownedUsernames', 'authEmail', 'updatedAt'
             ]) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['authEmail']) || (incoming().authEmail is string && incoming().authEmail.size() >= 3 && incoming().authEmail.size() <= 160)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['phoneNumber']) || isOptionalShortString(incoming(), 'phoneNumber', 24)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['whatsappNumber']) || isOptionalShortString(incoming(), 'whatsappNumber', 24)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['ownedUsernames']) || (
-              incoming().ownedUsernames is list &&
-              incoming().ownedUsernames.size() <= 20 &&
-              (incoming().ownedUsernames.size() == 0 || (incoming().ownedUsernames[0] is string && incoming().ownedUsernames[0].size() <= 32))
-            ))
+            isValidPrivateUserFieldPatch(incoming(), existing())
           ) ||
           (incoming().diff(existing()).affectedKeys().hasOnly([
               'whatsappNumber', 'phoneNumber', 'ownedUsernames', 'authEmail',
@@ -1512,31 +1545,7 @@ service cloud.firestore {
               'ownedAnonymousPostIds', 'ownedAnonymousCommentIds',
               'showSupremeAdminBadge', 'updatedAt'
             ]) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['authEmail']) || (incoming().authEmail is string && incoming().authEmail.size() >= 3 && incoming().authEmail.size() <= 160)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['phoneNumber']) || isOptionalShortString(incoming(), 'phoneNumber', 24)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['whatsappNumber']) || isOptionalShortString(incoming(), 'whatsappNumber', 24)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['notificationPrefs']) || incoming().notificationPrefs is map) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['showSupremeAdminBadge']) || incoming().showSupremeAdminBadge is bool) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['interestCategories']) || (
-              incoming().interestCategories is list &&
-              incoming().interestCategories.size() <= 20 &&
-              (incoming().interestCategories.size() == 0 || (incoming().interestCategories[0] is string && incoming().interestCategories[0].size() <= 64))
-            )) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['ownedUsernames']) || (
-              incoming().ownedUsernames is list &&
-              incoming().ownedUsernames.size() <= 20 &&
-              (incoming().ownedUsernames.size() == 0 || (incoming().ownedUsernames[0] is string && incoming().ownedUsernames[0].size() <= 32))
-            )) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['ownedAnonymousPostIds']) || (
-              incoming().ownedAnonymousPostIds is list &&
-              incoming().ownedAnonymousPostIds.size() <= 100 &&
-              (incoming().ownedAnonymousPostIds.size() == 0 || (incoming().ownedAnonymousPostIds[0] is string && incoming().ownedAnonymousPostIds[0].size() <= 128))
-            )) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['ownedAnonymousCommentIds']) || (
-              incoming().ownedAnonymousCommentIds is list &&
-              incoming().ownedAnonymousCommentIds.size() <= 200 &&
-              (incoming().ownedAnonymousCommentIds.size() == 0 || (incoming().ownedAnonymousCommentIds[0] is string && incoming().ownedAnonymousCommentIds[0].size() <= 128))
-            ))
+            isValidPrivateUserFieldPatch(incoming(), existing())
           )
         )
         )
@@ -1609,9 +1618,9 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (
         isOwnerOf(userId) ||
         isUndergroundSupremeAdminEmail() ||
-        (isSupremeAdmin() && (resource == null || existing().isHiddenFromDirectory == false))
+        (isSupremeAdmin() && (resource == null || !('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory == false))
       );
-      allow list: if isSupremeAdmin() && (existing().isHiddenFromDirectory == false || isUndergroundSupremeAdminEmail());
+      allow list: if isSupremeAdmin() && (!('isHiddenFromDirectory' in existing()) || existing().isHiddenFromDirectory == false || isUndergroundSupremeAdminEmail());
       allow create: if isValidId(userId) && (
         (isSupremeAdmin() && (!('isPermanentOwner' in incoming()) || incoming().isPermanentOwner == false)) || (
           isValidUserRole(incoming(), userId) &&
@@ -1689,7 +1698,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Username Registry (Member + Admin Unified)
+    // 2. Username Registry (Universal Member + Admin Ownership & Legacy Backfill)
     // -------------------------------------------------------------------------
     match /usernames/{username} {
       allow get: if username is string && username.size() >= 3 && username.size() <= 32 && username.matches('^[a-z0-9_]+$');
@@ -1706,24 +1715,29 @@ service cloud.firestore {
       allow update: if username is string && username.size() >= 3 && username.size() <= 32 && username.matches('^[a-z0-9_]+$') && (
         isSupremeAdmin() || (
           isActiveSignedInUser() &&
-          existing().ownerUID == request.auth.uid &&
-          incoming().ownerUID == existing().ownerUID &&
+          isUsernameOwnedBy(existing(), request.auth.uid) &&
+          (!('ownerUID' in existing()) ? (!('ownerUID' in incoming()) || incoming().ownerUID == request.auth.uid) : incoming().ownerUID == existing().ownerUID) &&
           (!('username' in existing()) || incoming().username == existing().username) &&
           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
           (!('isPrimary' in incoming()) || incoming().isPrimary is bool) &&
           (!('redirectToUsername' in incoming()) || (incoming().redirectToUsername is string && incoming().redirectToUsername.size() <= 32)) &&
           incoming().updatedAt == request.time && (
             incoming().diff(existing()).affectedKeys().hasOnly(['isPrimary', 'redirectToUsername', 'updatedAt']) ||
-            (incoming().diff(existing()).affectedKeys().hasOnly(['username', 'isPrimary', 'redirectToUsername', 'updatedAt']) &&
-              incoming().username == username)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['ownerUID', 'username', 'isPrimary', 'redirectToUsername', 'updatedAt']) &&
+              (!('username' in incoming()) || incoming().username == username))
           )
         )
       );
-      allow delete: if isSignedIn() && (existing().ownerUID == request.auth.uid || isSupremeAdmin());
+      allow delete: if isSignedIn() && (
+        isUsernameOwnedBy(existing(), request.auth.uid) ||
+        ('ownerUID' in existing() && existing().ownerUID == request.auth.uid) ||
+        isSupremeAdmin()
+      );
     }
 
     // -------------------------------------------------------------------------
-    // 3. Ordinary Community Feed (posts, postComments, follows, postReactions)
+    // 3. Ordinary Community Feed (Verified, Moderator & Supreme Admin Publishing;
+    //    Universal Member Likes, Comments, Replies, Views & Follows)
     // -------------------------------------------------------------------------
     match /posts/{postId} {
       allow get: if isValidId(postId) && (
@@ -1795,7 +1809,7 @@ service cloud.firestore {
               !isSignedIn()
             )
           ) ||
-          // [MEMBER/AUTHOR RULE] Author edits post content / format-specific media or background
+          // [BADGE/AUTHOR RULE] Verified, Moderator, or Admin author edits their own post content / format-specific media or background
           (canPublishFeed() &&
             existing().ownerUID == request.auth.uid &&
             ('postType' in incoming()
@@ -2041,7 +2055,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 4. The Unfiltered (Anonymous Posts + Isolated Identity Mappings & Audits)
+    // 4. The Unfiltered (Anonymous Posts & Comments for Everyone + Isolated Identity Mappings & Audits)
     // -------------------------------------------------------------------------
     match /anonymousPosts/{postId} {
       allow get: if isValidId(postId) && (resource == null || existing().status == 'published' || isSupremeAdmin());
@@ -2371,7 +2385,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 6. Saved Posts (Strictly Private)
+    // 6. Saved Posts & Bookmarks (Strictly Private to Each Signed-In User)
     // -------------------------------------------------------------------------
     match /savedPosts/{savedId} {
       allow get: if isValidId(savedId) && isActiveSignedInUser() && (resource == null || existing().ownerUID == request.auth.uid);
@@ -2393,7 +2407,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 7. Marketplace (Approval Hierarchy + 7-Day Timestamp Expiry + No Double Approval)
+    // 7. Marketplace (Badge-Tier Auto-Approval Hierarchy + 7-Day Expiry + Seller Lifecycle)
     // -------------------------------------------------------------------------
     match /marketplaceListings/{listingId} {
       allow get: if isValidId(listingId) && (
@@ -2447,7 +2461,7 @@ service cloud.firestore {
               incoming().approvalStatus == 'pending_approval' &&
               incoming().status == 'pending_approval' &&
               incoming().quantity >= 1 &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'price', 'quantity', 'mediaItems', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'whatsappNumber', 'price', 'quantity', 'mediaItems', 'updatedAt'])
             ) ||
             // [MEMBER RULE] Seller edits active listing, marks sold, restocks sold listing, or renews expired 7-day listing
             (existing().ownerUID == request.auth.uid &&
@@ -2462,7 +2476,7 @@ service cloud.firestore {
                 (incoming().quantity >= 1 && incoming().status == 'active' && incoming().visibility == 'public')
               ) &&
               incoming().expiresAt <= request.time + duration.value(8, 'd') &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'price', 'quantity', 'mediaItems', 'status', 'visibility', 'expiresAt', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'whatsappNumber', 'price', 'quantity', 'mediaItems', 'status', 'visibility', 'expiresAt', 'updatedAt'])
             ) ||
             // [ADMIN/MOD RULE] Moderator (ordinary members only) or Supreme Admin approves or rejects pending listing
             ((isSupremeAdmin() ||
@@ -2495,7 +2509,9 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // PART 3B: ADMIN-MANAGED SECTIONS & PUBLIC PLATFORM RESOURCES
+    // PART 3B: SUPREME ADMIN–MANAGED OFFICIAL SECTIONS & INTERACTIONS
+    //   - Trusted Circle, Opportunities, Events, Official Updates, Polls,
+    //     Platform Settings, Notifications & Deduplicated Views
     // =========================================================================
 
     // -------------------------------------------------------------------------
@@ -2531,7 +2547,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 9. Opportunities & Upcoming Events (Admin Write; Unified Member Interactions)
+    // 9. Opportunities & Upcoming Events (Supreme Admin Write; Universal Member Interactions)
     // -------------------------------------------------------------------------
     match /opportunities/{opportunityId} {
       allow get: if isValidId(opportunityId) && (
@@ -2633,7 +2649,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 10. Notifications, Polls & Platform Settings
+    // 10. Notifications, Official Polls & Platform Settings
     // -------------------------------------------------------------------------
     match /notifications/{notificationId} {
       allow get: if isValidId(notificationId) && isSignedIn() && (

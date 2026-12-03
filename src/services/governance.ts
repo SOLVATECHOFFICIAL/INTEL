@@ -409,6 +409,16 @@ export async function assignMemberRoleAndBadgeAtomically(input: {
       }
 
       const nextBadge = resolveBadgeForRole(input.nextRole);
+      const nextIsVerified =
+        input.nextRole === 'verified'
+          ? true
+          : input.nextRole === 'moderator'
+          ? Boolean(
+              previousRole === 'verified' ||
+                existingRole?.isVerified ||
+                targetProfile.isVerified
+            )
+          : false;
       const action = resolveBadgeAuditAction(previousRole, input.nextRole);
       const performedByRole = getAuditActorRole();
 
@@ -416,7 +426,7 @@ export async function assignMemberRoleAndBadgeAtomically(input: {
         uid: input.targetUid,
         role: input.nextRole,
         badge: nextBadge,
-        isVerified: false,
+        isVerified: nextIsVerified,
         isPermanentOwner: false,
         isHiddenFromDirectory: existingRole?.isHiddenFromDirectory ?? false,
         grantedBy: input.actorUid,
@@ -431,7 +441,7 @@ export async function assignMemberRoleAndBadgeAtomically(input: {
 
       tx.update(userRef, {
         badge: nextBadge,
-        isVerified: false,
+        isVerified: nextIsVerified,
         updatedAt: serverTimestamp(),
       });
 

@@ -24,6 +24,7 @@ import {
   isReservedUsername,
   isUndergroundSupremeAdminUser,
   isValidEmailAddress,
+  isValidRoleRecordConsistency,
   mapFirebaseAuthError,
   normalizeUsername,
   PUBLIC_SUPREME_ADMIN_EMAIL,
@@ -933,4 +934,56 @@ test('buildSanitizedOwnedUsernamesUpdate strips invalid legacy entries and prior
   assert.ok(capped.every((entry) => entry.length >= 3 && entry.length <= 32));
 });
 
+test('isValidRoleRecordConsistency tolerates omitted legacy badge while rejecting explicit mismatch and isPermanentOwner', () => {
+  const fakeUser = {
+    uid: 'uid_legacy_badge',
+    email: 'legacy@lasued.edu.ng',
+    emailVerified: true,
+  } as User;
 
+  const legacyVerifiedRole = {
+    uid: 'uid_legacy_badge',
+    role: 'verified' as const,
+    isPermanentOwner: false,
+    updatedAt: null,
+  } as unknown as UserRoleRecord;
+
+  assert.equal(isValidRoleRecordConsistency(legacyVerifiedRole), true);
+  assert.equal(resolveEffectiveAccountTier(fakeUser, legacyVerifiedRole), 'verified');
+
+  assert.equal(
+    isValidRoleRecordConsistency({
+      uid: 'uid_legacy_badge',
+      role: 'moderator',
+      badge: 'moderator',
+      isPermanentOwner: true,
+      isHiddenFromDirectory: false,
+      updatedAt: null,
+    }),
+    false
+  );
+
+  assert.equal(
+    canPublishOrdinaryPostStrict({
+      user: fakeUser,
+      tier: 'verified',
+      profile: {
+        uid: 'uid_legacy_badge',
+        memberId: 'LI-9999',
+        fullName: 'Legacy Verified',
+        username: 'legacy_verified',
+        showWhatsappPublicly: true,
+        badge: 'verified',
+        accountStatus: 'active',
+        isHiddenFromDirectory: false,
+        followersCount: 0,
+        followingCount: 0,
+        createdAt: null,
+        updatedAt: null,
+      },
+      roleRecord: legacyVerifiedRole,
+      suspended: false,
+    }),
+    true
+  );
+});

@@ -474,7 +474,9 @@ export function isValidRoleRecordConsistency(
   roleRecord: UserRoleRecord | null | undefined
 ): roleRecord is UserRoleRecord {
   if (!roleRecord) return false;
+  if (roleRecord.isPermanentOwner) return false;
   if (!ASSIGNABLE_NON_ADMIN_ROLES.includes(roleRecord.role)) return false;
+  if (!roleRecord.badge) return true;
   return roleRecord.badge === resolveBadgeForRole(roleRecord.role);
 }
 
@@ -591,7 +593,7 @@ export function canPublishOrdinaryPostStrict(input: {
   if (input.roleRecord.role !== input.tier) {
     return false;
   }
-  return input.profile.badge === input.roleRecord.badge;
+  return input.profile.badge === (input.roleRecord.badge || resolveBadgeForRole(input.roleRecord.role));
 }
 
 export function hasPostingRolePendingEmailVerification(input: {
