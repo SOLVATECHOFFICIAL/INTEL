@@ -69,15 +69,15 @@ Note: Client media uploads use compressed WebP/JPEG payloads stored in the `medi
 4. **Firestore Database**:
    - Ensure the `(default)` Firestore database exists in Native mode.
 
-### Deploy Firestore Rules & Composite Indexes
+### Deploy Firestore & Realtime Database Rules & Indexes
 
 ```bash
 firebase login
 firebase use lasued-intel
-firebase deploy --only firestore
+firebase deploy --only firestore,database
 ```
 
-`/firebase.json` is preconfigured to deploy `/firestore.rules` and `/firestore.indexes.json`.
+`/firebase.json` is preconfigured to deploy `/firestore.rules`, `/firestore.indexes.json`, and `/database.rules.json`.
 
 ---
 
@@ -94,19 +94,23 @@ firebase deploy --only firestore
 
 ## 4. Environment Variables (`.env.example`)
 
-Copy `.env.example` to `.env.local` for local testing or configure these 9 variables in **Vercel -> Project Settings -> Environment Variables**:
+Public Firebase client config (`firebase-applet-config.json`), Firestore rules/indexes (`firestore.rules`, `firestore.indexes.json`), and Realtime Database rules (`database.rules.json`) are committed in GitHub because access is enforced by Firebase Security Rules.  
+For local testing copy `.env.example` to `.env.local`, and in **Vercel -> Project Settings -> Environment Variables** configure these 10 variables:
 
-| Variable | Scope | Description |
+| Variable | Scope | Value / Description |
 | --- | --- | --- |
-| `VITE_APP_NAME` | Client + Build | Display title override (defaults to `LASUED Intel`) |
-| `VITE_PUBLIC_BASE_URL` | Client + Server | Canonical production origin (`https://lasuedintel.com.ng`) |
-| `VITE_WEB_PUSH_VAPID_PUBLIC_KEY` | Client + Build | Optional VAPID public key for browser push subscriptions |
-| `FIREBASE_FIRESTORE_DATABASE_ID` | Server (`/api/*`) | Firestore database ID (`(default)`) |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Server (`/api/*`) | Firebase Admin SDK service-account JSON (single-line JSON or base64) for project `lasued-intel` |
+| `VITE_APP_NAME` | Client + Build | `LASUED Intel` |
+| `VITE_PUBLIC_BASE_URL` | Client + Server | `https://lasuedintel.com.ng` |
+| `VITE_WEB_PUSH_VAPID_PUBLIC_KEY` | Client + Build | VAPID public key (matches `WEB_PUSH_VAPID_PUBLIC_KEY`) |
+| `FIREBASE_PROJECT_ID` | Server (`/api/*`) | `lasued-intel` |
+| `FIREBASE_FIRESTORE_DATABASE_ID` | Server (`/api/*`) | `(default)` |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Server (`/api/*`) | Firebase Admin SDK service-account JSON (single-line JSON or base64) for `lasued-intel` |
 | `PUSH_WEBHOOK_SECRET` | Server (`/api/*`) | Shared secret protecting internal/webhook triggers to `/api/push/*` |
 | `WEB_PUSH_VAPID_PUBLIC_KEY` | Server (`/api/*`) | Must match `VITE_WEB_PUSH_VAPID_PUBLIC_KEY` |
 | `WEB_PUSH_VAPID_PRIVATE_KEY` | Server (`/api/*`) | Private VAPID key used by `web-push` (never prefix with `VITE_`) |
 | `WEB_PUSH_VAPID_SUBJECT` | Server (`/api/*`) | Contact URI such as `mailto:lasuedintel@gmail.com` |
+
+Optional client Firebase overrides (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_DATABASE_URL`, `VITE_FIREBASE_FIRESTORE_DATABASE_ID`) are also supported in `src/lib/firebase.ts` and default automatically to `/firebase-applet-config.json`.
 
 **Security rule**: Never prefix `FIREBASE_SERVICE_ACCOUNT_JSON`, `WEB_PUSH_VAPID_PRIVATE_KEY`, or `PUSH_WEBHOOK_SECRET` with `VITE_`.
 

@@ -46,18 +46,52 @@ export interface FirestoreErrorInfo {
   };
 }
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+function readOptionalClientEnv(name: string): string | undefined {
+  try {
+    const env = (
+      import.meta as unknown as { env?: Record<string, string | undefined> }
+    ).env;
+    const raw = env?.[name];
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const resolvedFirebaseConfig = {
+  ...firebaseConfig,
+  projectId:
+    readOptionalClientEnv('VITE_FIREBASE_PROJECT_ID') ?? firebaseConfig.projectId,
+  appId: readOptionalClientEnv('VITE_FIREBASE_APP_ID') ?? firebaseConfig.appId,
+  apiKey: readOptionalClientEnv('VITE_FIREBASE_API_KEY') ?? firebaseConfig.apiKey,
+  authDomain:
+    readOptionalClientEnv('VITE_FIREBASE_AUTH_DOMAIN') ?? firebaseConfig.authDomain,
+  firestoreDatabaseId:
+    readOptionalClientEnv('VITE_FIREBASE_FIRESTORE_DATABASE_ID') ??
+    firebaseConfig.firestoreDatabaseId,
+  storageBucket:
+    readOptionalClientEnv('VITE_FIREBASE_STORAGE_BUCKET') ??
+    firebaseConfig.storageBucket,
+  messagingSenderId:
+    readOptionalClientEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') ??
+    firebaseConfig.messagingSenderId,
+  databaseURL:
+    readOptionalClientEnv('VITE_FIREBASE_DATABASE_URL') ??
+    (firebaseConfig as { databaseURL?: string }).databaseURL,
+};
+
+const app = getApps().length ? getApp() : initializeApp(resolvedFirebaseConfig);
 
 const configuredFirestoreDbId =
-  firebaseConfig.firestoreDatabaseId &&
-  firebaseConfig.firestoreDatabaseId !== '(default)'
-    ? firebaseConfig.firestoreDatabaseId
+  resolvedFirebaseConfig.firestoreDatabaseId &&
+  resolvedFirebaseConfig.firestoreDatabaseId !== '(default)'
+    ? resolvedFirebaseConfig.firestoreDatabaseId
     : undefined;
 
 const configuredDatabaseUrl =
-  typeof (firebaseConfig as { databaseURL?: string }).databaseURL === 'string' &&
-  (firebaseConfig as { databaseURL?: string }).databaseURL?.trim()
-    ? (firebaseConfig as { databaseURL?: string }).databaseURL!.trim()
+  typeof resolvedFirebaseConfig.databaseURL === 'string' &&
+  resolvedFirebaseConfig.databaseURL.trim()
+    ? resolvedFirebaseConfig.databaseURL.trim()
     : undefined;
 
 function createFirestoreClient() {
@@ -154,9 +188,10 @@ export async function ensureVerifiedEmailTokenClaim(
 }
 
 export const FIREBASE_RUNTIME_INFO = {
-  projectId: firebaseConfig.projectId,
-  firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-  authDomain: firebaseConfig.authDomain,
+  projectId: resolvedFirebaseConfig.projectId,
+  firestoreDatabaseId: resolvedFirebaseConfig.firestoreDatabaseId,
+  authDomain: resolvedFirebaseConfig.authDomain,
+  databaseURL: resolvedFirebaseConfig.databaseURL ?? '',
 } as const;
 
 export function handleFirestoreError(
@@ -192,7 +227,7 @@ export interface ConnectionCheckResult {
 }
 
 export async function testConnection(): Promise<ConnectionCheckResult> {
-  if (!hasValidFirebaseConfig(firebaseConfig)) {
+  if (!hasValidFirebaseConfig(resolvedFirebaseConfig)) {
     console.error('Please check your Firebase configuration.');
     return {
       connected: false,

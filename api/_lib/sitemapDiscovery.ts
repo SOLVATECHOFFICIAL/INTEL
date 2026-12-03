@@ -1,5 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  parseServiceAccountJson,
+  resolveNormalizedFirestoreDatabaseId,
+} from './pushConfig.js';
 import type { SitemapImageEntry, SitemapUrlEntry } from './siteOrigin.js';
 
 interface FirestoreStringValue {
@@ -29,11 +33,16 @@ interface FirestoreRunQueryRow {
 
 function readFirebaseProjectTarget(): { projectId: string; databaseId: string } {
   const envProject = (process.env.FIREBASE_PROJECT_ID ?? '').trim();
-  const envDb = (process.env.FIREBASE_FIRESTORE_DATABASE_ID ?? '').trim();
+  const serviceAccountProject =
+    parseServiceAccountJson(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)?.projectId ?? '';
+  const databaseId = resolveNormalizedFirestoreDatabaseId(
+    process.env.FIREBASE_FIRESTORE_DATABASE_ID
+  );
+
   if (envProject) {
     return {
       projectId: envProject,
-      databaseId: envDb || '(default)',
+      databaseId,
     };
   }
 
@@ -46,15 +55,24 @@ function readFirebaseProjectTarget(): { projectId: string; databaseId: string } 
     const projectId =
       typeof parsed.projectId === 'string' && parsed.projectId.trim()
         ? parsed.projectId.trim()
-        : 'lasued-intel';
-    const databaseId =
+        : serviceAccountProject || 'lasued-intel';
+    const fileDbId =
       typeof parsed.firestoreDatabaseId === 'string' &&
       parsed.firestoreDatabaseId.trim()
         ? parsed.firestoreDatabaseId.trim()
         : '(default)';
-    return { projectId, databaseId };
+    return {
+      projectId,
+      databaseId:
+        (process.env.FIREBASE_FIRESTORE_DATABASE_ID ?? '').trim()
+          ? databaseId
+          : fileDbId,
+    };
   } catch {
-    return { projectId: 'lasued-intel', databaseId: '(default)' };
+    return {
+      projectId: serviceAccountProject || 'lasued-intel',
+      databaseId,
+    };
   }
 }
 
@@ -135,7 +153,7 @@ async function runPublicFirestoreQuery(
   projectId: string,
   databaseId: string,
   structuredQuery: Record<string, unknown>,
-  timeoutMs = 2200
+  timeoutMs = 3800
 ): Promise<FirestoreRunQueryRow[]> {
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
@@ -184,7 +202,7 @@ export async function fetchPublicSitemapEntries(): Promise<SitemapUrlEntry[]> {
     usersRows,
   ] = await Promise.all([
     runPublicFirestoreQuery(projectId, databaseId, {
-      from: [{ collectionId: 'adminUpdates' }],
+      from: [{ collectionId: 'updates' }],
       where: {
         fieldFilter: {
           field: { fieldPath: 'status' },
@@ -206,7 +224,7 @@ export async function fetchPublicSitemapEntries(): Promise<SitemapUrlEntry[]> {
       limit: 40,
     }),
     runPublicFirestoreQuery(projectId, databaseId, {
-      from: [{ collectionId: 'marketplace' }],
+      from: [{ collectionId: 'marketplaceListings' }],
       where: {
         fieldFilter: {
           field: { fieldPath: 'status' },
@@ -235,18 +253,9 @@ export async function fetchPublicSitemapEntries(): Promise<SitemapUrlEntry[]> {
       from: [{ collectionId: 'events' }],
       where: {
         fieldFilter: {
-          field: { fieldPath: 'status' },
-          op: 'IN',
-          value: {
-            arrayValue: {
-              values: [
-                { stringValue: 'published' },
-                { stringValue: 'completed' },
-                { stringValue: 'active' },
-                { stringValue: 'upcoming' },
-              ],
-            },
-          },
+          field: { fieldPath: 'published' },
+          op: 'EQUAL',
+          value: { booleanValue: true },
         },
       },
       limit: 25,
@@ -282,11 +291,13 @@ export async function fetchPublicSitemapEntries(): Promise<SitemapUrlEntry[]> {
     if (!id) continue;
     const fields = row.document?.fields;
     const title = summarizeTitle(
-      readStringField(fields, 'title'),
+      readStringField(fields, 'title') ??
+        readStringField(fields, 'body') ??
+        readStringField(fields, 'content'),
       'Official Campus Update — LASUED Intel'
     );
     const caption = summarizeTitle(
-      readStringField(fields, 'content'),
+      readStringField(fields, 'body') ?? readStringField(fields, 'content'),
       'Verified campus briefing on LASUED Intel.'
     );
     entries.push({
@@ -341,7 +352,7 @@ export async function fetchPublicSitemapEntries(): Promise<SitemapUrlEntry[]> {
       priority: '0.75',
       lastmod: readLastmodIso(fields, row.document?.updateTime),
       images: buildPublicImageEntry(
-        readStringField(fields, 'flyerUrl'),
+        readStringField(fields, 'bannerUrl') ?? readStringField(fields, 'flyerUrl'),
         title,
         caption
       ),
@@ -374,7 +385,9 @@ export async function fetchPublicSitemapEntries(): Promise<SitemapUrlEntry[]> {
     if (!id) continue;
     const fields = row.document?.fields;
     const title = summarizeTitle(
-      readStringField(fields, 'text'),
+      readStringField(fields, 'title') ??
+        readStringField(fields, 'body') ??
+        readStringField(fields, 'text'),
       'Campus Post — LASUED Intel'
     );
     entries.push({
@@ -394,7 +407,7 @@ export async function fetchPublicSitemapEntries(): Promise<SitemapUrlEntry[]> {
     if (!id) continue;
     const fields = row.document?.fields;
     const title = summarizeTitle(
-      readStringField(fields, 'text'),
+      readStringField(fields, 'body') ?? readStringField(fields, 'text'),
       'The Unfiltered Campus Discussion — LASUED Intel'
     );
     entries.push({

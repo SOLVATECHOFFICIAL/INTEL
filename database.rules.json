@@ -1,0 +1,16 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "presence": {
+      "$uid": {
+        ".read": true,
+        ".write": "auth != null && auth.uid == $uid && (auth.token.email == null || auth.token.email != 'awoyinfasolomon1@gmail.com')",
+        ".validate": "newData.hasChildren(['online', 'lastSeen']) && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber()",
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
