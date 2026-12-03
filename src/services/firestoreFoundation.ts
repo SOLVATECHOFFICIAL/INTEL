@@ -7,7 +7,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -128,6 +127,18 @@ import {
   fetchConfiguredVapidPublicKey,
   triggerBestEffortPushDispatch,
 } from './webPush';
+import {
+  fetchCollectionDocsPaginated,
+  fetchPublishedCollectionCached,
+  fetchPublishedCommentsPool,
+  fetchSingleFieldCollectionCached,
+} from './firestoreNoIndex';
+import {
+  filterAndSortActiveMarketplaceListings,
+  filterUnreadNotificationsSummaryClient,
+  sliceWithOffsetCursor,
+  sortTimestampedDesc,
+} from '../utils/noIndexSortFilter';
 
 export interface InitializeMemberProfileInput {
   uid: string;
@@ -1624,15 +1635,12 @@ export async function fetchMemberProfileBundleByUsername(
     if (!baseCanPublishOrdinaryPosts) return [];
     const postsPath = COLLECTION_NAMES.posts;
     try {
-      const q = query(
-        collection(db, COLLECTION_NAMES.posts),
-        where('ownerUID', '==', profileDoc.uid),
-        where('status', '==', 'published'),
-        limit(60)
+      const pool = await fetchPublishedCollectionCached<CommunityPost>(
+        COLLECTION_NAMES.posts,
+        2400
       );
-      const snapshot = await getDocs(q);
       return sortCommunityPosts(
-        snapshot.docs.map((item) => item.data() as CommunityPost)
+        pool.items.filter((post) => post.ownerUID === profileDoc.uid)
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, postsPath);
@@ -1642,22 +1650,15 @@ export async function fetchMemberProfileBundleByUsername(
   const fetchMemberListings = async (): Promise<MarketplaceListing[]> => {
     const listingsPath = COLLECTION_NAMES.marketplaceListings;
     try {
-      const q = query(
-        collection(db, COLLECTION_NAMES.marketplaceListings),
-        where('ownerUID', '==', profileDoc.uid),
-        where('status', '==', 'active'),
-        limit(60)
-      );
-      const snapshot = await getDocs(q);
-      const nowMs = Date.now();
-      return sortByCreatedAtDesc(
-        snapshot.docs
-          .map((item) => item.data() as MarketplaceListing)
-          .filter((item) => {
-            if (item.approvalStatus !== 'approved') return false;
-            const expiresMs = extractTimestampMs(item.expiresAt);
-            return expiresMs === null || nowMs < expiresMs;
-          })
+      const pool = await fetchSingleFieldCollectionCached<MarketplaceListing>({
+        collectionName: COLLECTION_NAMES.marketplaceListings,
+        filter: { field: 'status', op: '==', value: 'active' },
+        maxDocs: 1500,
+      });
+      return filterAndSortActiveMarketplaceListings(
+        pool.items,
+        Date.now(),
+        profileDoc.uid
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, listingsPath);
@@ -2312,38 +2313,12 @@ async function fetchViewerFollowedUidList(viewerUid: string): Promise<string[]> 
     .filter(isValidFirestoreId);
 }
 
-async function queryPublishedPostsOrderedPage(
-  pageLimit: number,
-  cursorSnap?: QueryDocumentSnapshot<DocumentData> | null
-): Promise<{
-  docs: QueryDocumentSnapshot<DocumentData>[];
-  indexed: boolean;
-}> {
-  const constraints = [
-    where('status', '==', 'published'),
-    orderBy('createdAt', 'desc'),
-    ...(cursorSnap ? [startAfter(cursorSnap)] : []),
-    limit(pageLimit),
-  ];
-
-  try {
-    const snap = await getDocs(
-      query(collection(db, COLLECTION_NAMES.posts), ...constraints)
-    );
-    return { docs: snap.docs, indexed: true };
-  } catch (error) {
-    if (isFirebaseErrorCode(error, 'failed-precondition')) {
-      const fallbackSnap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.posts),
-          where('status', '==', 'published'),
-          limit(150)
-        )
-      );
-      return { docs: fallbackSnap.docs, indexed: false };
-    }
-    throw error;
-  }
+async function fetchPublishedPostsPoolNoIndex(): Promise<CommunityPost[]> {
+  const pool = await fetchPublishedCollectionCached<CommunityPost>(
+    COLLECTION_NAMES.posts,
+    2400
+  );
+  return pool.items.filter((post) => post.status === 'published');
 }
 
 export async function fetchCommunityFeedPage(input: {
@@ -2355,149 +2330,66 @@ export async function fetchCommunityFeedPage(input: {
   rankingOptions?: Omit<ForYouRankingOptions, 'followedUids' | 'authorMap'>;
 }): Promise<CommunityFeedPageResult> {
   const pageSize = Math.max(1, Math.min(30, input.pageSize ?? 12));
+  const offset =
+    input.cursor?.mode === 'offset' ? Math.max(0, input.cursor.offset) : 0;
+
   const runFetch = async (): Promise<CommunityFeedPageResult> => {
-
-  try {
-    let followedUids = input.followedUids;
-    if (input.viewerUid && isValidFirestoreId(input.viewerUid) && !followedUids) {
-      followedUids = await fetchViewerFollowedUidList(input.viewerUid).catch(
-        () => [] as string[]
-      );
-    }
-    const resolvedFollowedUids = followedUids ?? [];
-
-    if (input.tab === 'following') {
-      if (!input.viewerUid || !isValidFirestoreId(input.viewerUid)) {
-        return {
-          items: [],
-          nextCursor: null,
-          hasMore: false,
-          followingCount: 0,
-          followedUids: [],
-        };
+    try {
+      let followedUids = input.followedUids;
+      if (input.viewerUid && isValidFirestoreId(input.viewerUid) && !followedUids) {
+        followedUids = await fetchViewerFollowedUidList(input.viewerUid).catch(
+          () => [] as string[]
+        );
       }
-      if (resolvedFollowedUids.length === 0) {
-        return {
-          items: [],
-          nextCursor: null,
-          hasMore: false,
-          followingCount: 0,
-          followedUids: [],
-        };
-      }
+      const resolvedFollowedUids = followedUids ?? [];
 
-      const followedSet = new Set(resolvedFollowedUids);
+      if (input.tab === 'following') {
+        if (!input.viewerUid || !isValidFirestoreId(input.viewerUid)) {
+          return {
+            items: [],
+            nextCursor: null,
+            hasMore: false,
+            followingCount: 0,
+            followedUids: [],
+          };
+        }
+        if (resolvedFollowedUids.length === 0) {
+          return {
+            items: [],
+            nextCursor: null,
+            hasMore: false,
+            followingCount: 0,
+            followedUids: [],
+          };
+        }
 
-      if (input.cursor?.mode === 'offset') {
-        const res = await queryPublishedPostsOrderedPage(150);
+        const followedSet = new Set(resolvedFollowedUids);
+        const allPosts = await fetchPublishedPostsPoolNoIndex();
         const allMatching = sortLatestCommunityPosts(
-          res.docs
-            .map((item) => item.data() as CommunityPost)
-            .filter((post) => followedSet.has(post.ownerUID))
+          allPosts.filter((post) => followedSet.has(post.ownerUID))
         );
-        const slice = allMatching.slice(
-          input.cursor.offset,
-          input.cursor.offset + pageSize
-        );
-        const hasMore = input.cursor.offset + slice.length < allMatching.length;
+        const page = sliceWithOffsetCursor(allMatching, pageSize, offset);
         const authorMap = await fetchPublicProfileProjectionsByUids(
-          slice.map((p) => p.ownerUID)
+          page.items.map((p) => p.ownerUID)
         );
         return {
-          items: slice
+          items: page.items
             .map((post) => ({ post, author: authorMap.get(post.ownerUID) ?? null }))
-            .filter((entry) => !entry.author || entry.author.accountStatus !== 'suspended'),
-          nextCursor: hasMore
-            ? { mode: 'offset', offset: input.cursor.offset + slice.length }
-            : null,
-          hasMore,
+            .filter(
+              (entry) => !entry.author || entry.author.accountStatus !== 'suspended'
+            ),
+          nextCursor:
+            page.nextOffset !== null
+              ? { mode: 'offset', offset: page.nextOffset }
+              : null,
+          hasMore: page.hasMore,
           followingCount: resolvedFollowedUids.length,
           followedUids: resolvedFollowedUids,
         };
       }
 
-      // Scan Firestore chronologically in bounded chunks until we gather a page of followed posts
-      const collected: { docSnap: QueryDocumentSnapshot<DocumentData>; post: CommunityPost }[] = [];
-      let scanCursor = input.cursor?.mode === 'firestore' ? input.cursor.docSnap : null;
-      let reachedCollectionEnd = false;
-      let indexedMode = true;
-
-      for (let round = 0; round < 3; round += 1) {
-        const batchSize = Math.max(pageSize * 2, 24);
-        const res = await queryPublishedPostsOrderedPage(batchSize, scanCursor);
-        if (!res.indexed) {
-          indexedMode = false;
-          const allMatching = sortLatestCommunityPosts(
-            res.docs
-              .map((item) => item.data() as CommunityPost)
-              .filter((post) => followedSet.has(post.ownerUID))
-          );
-          const slice = allMatching.slice(0, pageSize);
-          const hasMore = slice.length < allMatching.length;
-          const authorMap = await fetchPublicProfileProjectionsByUids(
-            slice.map((p) => p.ownerUID)
-          );
-          return {
-            items: slice
-              .map((post) => ({ post, author: authorMap.get(post.ownerUID) ?? null }))
-              .filter((entry) => !entry.author || entry.author.accountStatus !== 'suspended'),
-            nextCursor: hasMore ? { mode: 'offset', offset: slice.length } : null,
-            hasMore,
-            followingCount: resolvedFollowedUids.length,
-            followedUids: resolvedFollowedUids,
-          };
-        }
-
-        if (res.docs.length === 0) {
-          reachedCollectionEnd = true;
-          break;
-        }
-
-        for (const docSnap of res.docs) {
-          const post = docSnap.data() as CommunityPost;
-          if (followedSet.has(post.ownerUID)) {
-            collected.push({ docSnap, post });
-            if (collected.length > pageSize) break;
-          }
-          scanCursor = docSnap;
-        }
-
-        if (collected.length > pageSize || res.docs.length < batchSize) {
-          if (res.docs.length < batchSize) {
-            reachedCollectionEnd = true;
-          }
-          break;
-        }
-      }
-
-      const pageEntries = collected.slice(0, pageSize);
-      const hasMore = indexedMode && (collected.length > pageSize || !reachedCollectionEnd);
-      const lastDoc =
-        pageEntries.length > 0
-          ? pageEntries[pageEntries.length - 1].docSnap
-          : scanCursor;
-      const authorMap = await fetchPublicProfileProjectionsByUids(
-        pageEntries.map((entry) => entry.post.ownerUID)
-      );
-
-      return {
-        items: pageEntries
-          .map((entry) => ({
-            post: entry.post,
-            author: authorMap.get(entry.post.ownerUID) ?? null,
-          }))
-          .filter((entry) => !entry.author || entry.author.accountStatus !== 'suspended'),
-        nextCursor: hasMore && lastDoc ? { mode: 'firestore', docSnap: lastDoc } : null,
-        hasMore,
-        followingCount: resolvedFollowedUids.length,
-        followedUids: resolvedFollowedUids,
-      };
-    }
-
-    // 'latest' or 'for-you'
-    if (input.cursor?.mode === 'offset') {
-      const res = await queryPublishedPostsOrderedPage(150);
-      const allPosts = res.docs.map((item) => item.data() as CommunityPost);
+      // 'latest' or 'for-you'
+      const allPosts = await fetchPublishedPostsPoolNoIndex();
       const allAuthorMap =
         input.tab === 'for-you'
           ? await fetchPublicProfileProjectionsByUids(
@@ -2512,101 +2404,28 @@ export async function fetchCommunityFeedPage(input: {
               followedUids: new Set(resolvedFollowedUids),
               authorMap: allAuthorMap ?? undefined,
             });
-      const slice = ordered.slice(
-        input.cursor.offset,
-        input.cursor.offset + pageSize
-      );
-      const hasMore = input.cursor.offset + slice.length < ordered.length;
+      const page = sliceWithOffsetCursor(ordered, pageSize, offset);
       const authorMap =
         allAuthorMap ??
         (await fetchPublicProfileProjectionsByUids(
-          slice.map((p) => p.ownerUID)
+          page.items.map((p) => p.ownerUID)
         ));
       return {
-        items: slice.map((post) => ({
+        items: page.items.map((post) => ({
           post,
           author: authorMap.get(post.ownerUID) ?? null,
         })),
-        nextCursor: hasMore
-          ? { mode: 'offset', offset: input.cursor.offset + slice.length }
-          : null,
-        hasMore,
+        nextCursor:
+          page.nextOffset !== null
+            ? { mode: 'offset', offset: page.nextOffset }
+            : null,
+        hasMore: page.hasMore,
         followingCount: resolvedFollowedUids.length,
         followedUids: resolvedFollowedUids,
       };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.posts);
     }
-
-    const cursorSnap =
-      input.cursor?.mode === 'firestore' ? input.cursor.docSnap : null;
-    const res = await queryPublishedPostsOrderedPage(pageSize + 1, cursorSnap);
-
-    if (!res.indexed) {
-      const allPosts = res.docs.map((item) => item.data() as CommunityPost);
-      const allAuthorMap =
-        input.tab === 'for-you'
-          ? await fetchPublicProfileProjectionsByUids(
-              allPosts.map((p) => p.ownerUID)
-            )
-          : null;
-      const ordered =
-        input.tab === 'latest'
-          ? sortLatestCommunityPosts(allPosts)
-          : rankForYouCommunityPosts(allPosts, {
-              ...input.rankingOptions,
-              followedUids: new Set(resolvedFollowedUids),
-              authorMap: allAuthorMap ?? undefined,
-            });
-      const slice = ordered.slice(0, pageSize);
-      const hasMore = slice.length < ordered.length;
-      const authorMap =
-        allAuthorMap ??
-        (await fetchPublicProfileProjectionsByUids(
-          slice.map((p) => p.ownerUID)
-        ));
-      return {
-        items: slice.map((post) => ({
-          post,
-          author: authorMap.get(post.ownerUID) ?? null,
-        })),
-        nextCursor: hasMore ? { mode: 'offset', offset: slice.length } : null,
-        hasMore,
-        followingCount: resolvedFollowedUids.length,
-        followedUids: resolvedFollowedUids,
-      };
-    }
-
-    const hasMore = res.docs.length > pageSize;
-    const pageDocs = res.docs.slice(0, pageSize);
-    const rawPosts = pageDocs.map((item) => item.data() as CommunityPost);
-    const authorMap = await fetchPublicProfileProjectionsByUids(
-      rawPosts.map((post) => post.ownerUID)
-    );
-    const orderedPosts =
-      input.tab === 'latest'
-        ? sortLatestCommunityPosts(rawPosts)
-        : rankForYouCommunityPosts(rawPosts, {
-            ...input.rankingOptions,
-            followedUids: new Set(resolvedFollowedUids),
-            authorMap,
-          });
-    const lastDocSnap = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-
-    return {
-      items: orderedPosts.map((post) => ({
-        post,
-        author: authorMap.get(post.ownerUID) ?? null,
-      })),
-      nextCursor:
-        hasMore && lastDocSnap
-          ? { mode: 'firestore', docSnap: lastDocSnap }
-          : null,
-      hasMore,
-      followingCount: resolvedFollowedUids.length,
-      followedUids: resolvedFollowedUids,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.posts);
-  }
   };
 
   if (!input.cursor) {
@@ -2621,10 +2440,8 @@ export async function fetchPublicCommunityFeed(
 ): Promise<CommunityPost[]> {
   const path = COLLECTION_NAMES.posts;
   try {
-    const res = await queryPublishedPostsOrderedPage(Math.max(maxItems, 40));
-    return sortLatestCommunityPosts(
-      res.docs.map((item) => item.data() as CommunityPost)
-    ).slice(0, maxItems);
+    const allPosts = await fetchPublishedPostsPoolNoIndex();
+    return sortLatestCommunityPosts(allPosts).slice(0, maxItems);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2679,82 +2496,30 @@ export async function fetchPublicAnonymousFeedPage(
 ): Promise<AnonymousFeedPageResult> {
   const path = COLLECTION_NAMES.anonymousPosts;
   const pageSize = Math.max(1, Math.min(30, options.pageSize ?? 12));
+  const offset =
+    options.cursor?.mode === 'offset' ? Math.max(0, options.cursor.offset) : 0;
+
   const runFetch = async (): Promise<AnonymousFeedPageResult> => {
-
-  try {
-    if (options.cursor?.mode === 'offset') {
-      const snap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousPosts),
-          where('status', '==', 'published'),
-          limit(150)
-        )
-      );
-      const sorted = sortByCreatedAtDesc(
-        snap.docs.map((item) => item.data() as AnonymousPost)
-      );
-      const slice = sorted.slice(
-        options.cursor.offset,
-        options.cursor.offset + pageSize
-      );
-      const hasMore = options.cursor.offset + slice.length < sorted.length;
-      return {
-        items: slice,
-        nextCursor: hasMore
-          ? { mode: 'offset', offset: options.cursor.offset + slice.length }
-          : null,
-        hasMore,
-      };
-    }
-
-    const cursorSnap =
-      options.cursor?.mode === 'firestore' ? options.cursor.docSnap : null;
-
     try {
-      const snap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousPosts),
-          where('status', '==', 'published'),
-          orderBy('createdAt', 'desc'),
-          ...(cursorSnap ? [startAfter(cursorSnap)] : []),
-          limit(pageSize + 1)
-        )
-      );
-      const hasMore = snap.docs.length > pageSize;
-      const pageDocs = snap.docs.slice(0, pageSize);
-      const lastDoc =
-        pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-      return {
-        items: pageDocs.map((item) => item.data() as AnonymousPost),
-        nextCursor:
-          hasMore && lastDoc ? { mode: 'firestore', docSnap: lastDoc } : null,
-        hasMore,
-      };
-    } catch (innerError) {
-      if (!isFirebaseErrorCode(innerError, 'failed-precondition')) {
-        throw innerError;
-      }
-      const fallbackSnap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousPosts),
-          where('status', '==', 'published'),
-          limit(150)
-        )
+      const pool = await fetchPublishedCollectionCached<AnonymousPost>(
+        COLLECTION_NAMES.anonymousPosts,
+        2400
       );
       const sorted = sortByCreatedAtDesc(
-        fallbackSnap.docs.map((item) => item.data() as AnonymousPost)
+        pool.items.filter((post) => post.status === 'published')
       );
-      const slice = sorted.slice(0, pageSize);
-      const hasMore = slice.length < sorted.length;
+      const page = sliceWithOffsetCursor(sorted, pageSize, offset);
       return {
-        items: slice,
-        nextCursor: hasMore ? { mode: 'offset', offset: slice.length } : null,
-        hasMore,
+        items: page.items,
+        nextCursor:
+          page.nextOffset !== null
+            ? { mode: 'offset', offset: page.nextOffset }
+            : null,
+        hasMore: page.hasMore,
       };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
   };
 
   if (!options.cursor) {
@@ -2923,9 +2688,14 @@ export async function searchEventsScope(
 
 const INITIAL_NOTIFICATION_PAGE_SIZE = 150;
 
+export interface NotificationPageCursor {
+  mode: 'offset';
+  offset: number;
+}
+
 export interface NotificationSubscriptionSnapshot {
   items: NotificationItem[];
-  oldestDoc: QueryDocumentSnapshot<DocumentData> | null;
+  oldestDoc: NotificationPageCursor | null;
   hasMore: boolean;
 }
 
@@ -3036,78 +2806,39 @@ export function subscribeUserNotifications(
   onError?: (error: Error) => void
 ): Unsubscribe {
   const path = COLLECTION_NAMES.notifications;
-  let activeUnsubscribe: Unsubscribe = () => {};
   let disposed = false;
 
-  const subscribeFallback = () => {
-    if (disposed) return;
-    const fallbackQuery = query(
-      collection(db, COLLECTION_NAMES.notifications),
-      where('recipientUid', '==', uid),
-      limit(200)
-    );
-    activeUnsubscribe = subscribeWithTargetRecovery({
-      label: 'notifications_fallback',
-      path,
-      shouldContinue: () => !disposed && auth.currentUser?.uid === uid,
-      attach: (handleListenerError, onHealthySnapshot) =>
-        onSnapshot(
-          fallbackQuery,
-          (snapshot) => {
-            onHealthySnapshot();
-            const sorted = sortByCreatedAtDesc(
-              snapshot.docs.map((item) => item.data() as NotificationItem)
-            ).slice(0, INITIAL_NOTIFICATION_PAGE_SIZE);
-            onUpdate({
-              items: sorted,
-              oldestDoc: null,
-              hasMore: false,
-            });
-          },
-          handleListenerError
-        ),
-      onFatalError: (error) => {
-        onError?.(
-          error instanceof Error
-            ? error
-            : new Error('Unable to listen for live notifications.')
-        );
-      },
-    });
-  };
-
-  const orderedQuery = query(
+  const notificationsQuery = query(
     collection(db, COLLECTION_NAMES.notifications),
     where('recipientUid', '==', uid),
-    orderBy('createdAt', 'desc'),
-    limit(INITIAL_NOTIFICATION_PAGE_SIZE + 1)
+    limit(600)
   );
 
-  activeUnsubscribe = subscribeWithTargetRecovery({
+  const activeUnsubscribe = subscribeWithTargetRecovery({
     label: 'notifications',
     path,
     shouldContinue: () => !disposed && auth.currentUser?.uid === uid,
     attach: (handleListenerError, onHealthySnapshot) =>
       onSnapshot(
-        orderedQuery,
+        notificationsQuery,
         (snapshot) => {
           onHealthySnapshot();
-          const hasMore = snapshot.docs.length > INITIAL_NOTIFICATION_PAGE_SIZE;
-          const pageDocs = snapshot.docs.slice(0, INITIAL_NOTIFICATION_PAGE_SIZE);
+          const sorted = sortByCreatedAtDesc(
+            snapshot.docs.map((item) => item.data() as NotificationItem)
+          );
+          const pageItems = sorted.slice(0, INITIAL_NOTIFICATION_PAGE_SIZE);
+          const hasMore = sorted.length > INITIAL_NOTIFICATION_PAGE_SIZE;
           onUpdate({
-            items: pageDocs.map((item) => item.data() as NotificationItem),
-            oldestDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+            items: pageItems,
+            oldestDoc: hasMore
+              ? { mode: 'offset', offset: pageItems.length }
+              : null,
             hasMore,
           });
         },
         handleListenerError
       ),
     onFatalError: (error) => {
-      if (isFirebaseErrorCode(error, 'failed-precondition')) {
-        activeUnsubscribe();
-        subscribeFallback();
-        return;
-      }
       onError?.(
         error instanceof Error
           ? error
@@ -3138,11 +2869,10 @@ export function subscribeUnreadNotificationsSummary(
     onUpdate(null);
     return () => {};
   }
-  const unreadQuery = query(
+  const notificationsQuery = query(
     collection(db, COLLECTION_NAMES.notifications),
     where('recipientUid', '==', uid),
-    where('isRead', '==', false),
-    limit(1005)
+    limit(1200)
   );
   return subscribeWithTargetRecovery({
     label: 'notifications_unread_summary',
@@ -3150,17 +2880,15 @@ export function subscribeUnreadNotificationsSummary(
     shouldContinue: () => auth.currentUser?.uid === uid,
     attach: (handleListenerError, onHealthySnapshot) =>
       onSnapshot(
-        unreadQuery,
+        notificationsQuery,
         (snapshot) => {
           onHealthySnapshot();
-          const summary: UnreadNotificationSummaryItem[] = [];
-          for (const docSnap of snapshot.docs) {
-            const data = docSnap.data() as Partial<NotificationItem> | undefined;
-            summary.push({
+          const summary = filterUnreadNotificationsSummaryClient(
+            snapshot.docs.map((docSnap) => ({
+              ...(docSnap.data() as Partial<NotificationItem>),
               id: docSnap.id,
-              eventType: (data?.eventType ?? 'announcement') as NotificationEventType,
-            });
-          }
+            }))
+          );
           onUpdate(summary);
         },
         handleListenerError
@@ -3173,37 +2901,34 @@ export function subscribeUnreadNotificationsSummary(
 
 export async function fetchOlderUserNotificationsPage(
   uid: string,
-  cursorDoc: QueryDocumentSnapshot<DocumentData> | null,
+  cursorDoc: NotificationPageCursor | null,
   pageSize = 30
 ): Promise<{
   items: NotificationItem[];
-  oldestDoc: QueryDocumentSnapshot<DocumentData> | null;
+  oldestDoc: NotificationPageCursor | null;
   hasMore: boolean;
 }> {
-  if (!isValidFirestoreId(uid) || !cursorDoc) {
+  if (!isValidFirestoreId(uid) || !cursorDoc || cursorDoc.mode !== 'offset') {
     return { items: [], oldestDoc: null, hasMore: false };
   }
   const safeSize = Math.max(1, Math.min(50, pageSize));
   try {
-    const q = query(
-      collection(db, COLLECTION_NAMES.notifications),
-      where('recipientUid', '==', uid),
-      orderBy('createdAt', 'desc'),
-      startAfter(cursorDoc),
-      limit(safeSize + 1)
-    );
-    const snap = await getDocs(q);
-    const hasMore = snap.docs.length > safeSize;
-    const pageDocs = snap.docs.slice(0, safeSize);
+    const res = await fetchCollectionDocsPaginated<NotificationItem>({
+      collectionName: COLLECTION_NAMES.notifications,
+      filter: { field: 'recipientUid', op: '==', value: uid },
+      maxDocs: 2400,
+    });
+    const sorted = sortByCreatedAtDesc(res.items);
+    const page = sliceWithOffsetCursor(sorted, safeSize, cursorDoc.offset);
     return {
-      items: pageDocs.map((item) => item.data() as NotificationItem),
-      oldestDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
-      hasMore,
+      items: page.items,
+      oldestDoc:
+        page.nextOffset !== null
+          ? { mode: 'offset', offset: page.nextOffset }
+          : null,
+      hasMore: page.hasMore,
     };
   } catch (error) {
-    if (isFirebaseErrorCode(error, 'failed-precondition')) {
-      return { items: [], oldestDoc: null, hasMore: false };
-    }
     handleFirestoreError(
       error,
       OperationType.LIST,
@@ -3535,21 +3260,19 @@ export async function syncOwnAnonymousReplyNotifications(
       return;
     }
 
-    const commentsSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.anonymousComments),
-        where('status', '==', 'published'),
-        limit(250)
-      )
+    const commentsPool = await fetchPublishedCommentsPool(
+      COLLECTION_NAMES.anonymousComments
     );
+    const sortedComments = sortTimestampedDesc(
+      commentsPool.items as unknown as AnonymousComment[]
+    ).slice(0, 400);
 
     const candidates: Array<{
       comment: AnonymousComment;
       isDirectReply: boolean;
       isThreadReply: boolean;
     }> = [];
-    for (const item of commentsSnap.docs) {
-      const comment = item.data() as AnonymousComment;
+    for (const comment of sortedComments) {
       if (ownedCommentSet.has(comment.id)) continue;
       const isDirectReply = Boolean(
         (comment.replyToCommentId && ownedCommentSet.has(comment.replyToCommentId)) ||
@@ -3663,8 +3386,7 @@ export async function syncOwnAnonymousReplyNotifications(
         }
       }
 
-      for (const item of commentsSnap.docs) {
-        const comment = item.data() as AnonymousComment;
+      for (const comment of sortedComments) {
         if (!ownedCommentSet.has(comment.id) || comment.status !== 'published') continue;
         const currentLikes = Math.max(0, Math.floor(Number(comment.likesCount ?? 0)));
         const key = `c_${comment.id}`;
@@ -4164,73 +3886,26 @@ export async function fetchAllActiveDirectoryRecipientUids(options?: {
 }): Promise<string[]> {
   const maxRecipients = options?.maxRecipients ?? 10_000;
   const excludeUid = options?.excludeUid;
+  const res = await fetchCollectionDocsPaginated<PublicUserProfile>({
+    collectionName: COLLECTION_NAMES.users,
+    filter: { field: 'isHiddenFromDirectory', op: '==', value: false },
+    batchSize: 400,
+    maxDocs: maxRecipients,
+  });
+
   const collected = new Set<string>();
-  const PAGE_SIZE = 400;
-  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
-
-  try {
-    while (collected.size < maxRecipients) {
-      const q: Query<DocumentData> = cursor
-        ? query(
-            collection(db, COLLECTION_NAMES.users),
-            where('isHiddenFromDirectory', '==', false),
-            orderBy('uid'),
-            startAfter(cursor),
-            limit(PAGE_SIZE)
-          )
-        : query(
-            collection(db, COLLECTION_NAMES.users),
-            where('isHiddenFromDirectory', '==', false),
-            orderBy('uid'),
-            limit(PAGE_SIZE)
-          );
-      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
-      if (snap.empty) break;
-
-      for (const item of snap.docs) {
-        const p = item.data() as PublicUserProfile;
-        if (
-          p.accountStatus === 'active' &&
-          !p.isHiddenFromDirectory &&
-          isValidFirestoreId(p.uid) &&
-          p.uid !== excludeUid
-        ) {
-          collected.add(p.uid);
-          if (collected.size >= maxRecipients) break;
-        }
-      }
-
-      if (snap.size < PAGE_SIZE) break;
-      cursor = snap.docs[snap.docs.length - 1];
-    }
-    return Array.from(collected);
-  } catch (error) {
+  for (const p of res.items) {
     if (
-      !isFirebaseErrorCode(error, 'failed-precondition') &&
-      !isFirebaseErrorCode(error, 'invalid-argument')
+      p.accountStatus === 'active' &&
+      !p.isHiddenFromDirectory &&
+      isValidFirestoreId(p.uid) &&
+      p.uid !== excludeUid
     ) {
-      throw error;
+      collected.add(p.uid);
+      if (collected.size >= maxRecipients) break;
     }
-
-    // Fallback when composite index [isHiddenFromDirectory ASC, uid ASC] is pending deployment
-    const snap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.users),
-        where('isHiddenFromDirectory', '==', false),
-        limit(Math.min(maxRecipients, 2000))
-      )
-    );
-    return snap.docs
-      .map((item) => item.data() as PublicUserProfile)
-      .filter(
-        (p) =>
-          p.accountStatus === 'active' &&
-          !p.isHiddenFromDirectory &&
-          isValidFirestoreId(p.uid) &&
-          p.uid !== excludeUid
-      )
-      .map((p) => p.uid);
   }
+  return Array.from(collected);
 }
 
 

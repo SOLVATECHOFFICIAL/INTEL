@@ -148,7 +148,17 @@ subscribeCacheMutations((event) => {
       invalidateNoIndexCollectionCache(COLLECTION_NAMES.marketplaceListings);
       invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
       break;
+    case 'event_mutated':
+      invalidateNoIndexCollectionCache(COLLECTION_NAMES.events);
+      invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
+      break;
+    case 'opportunity_mutated':
+      invalidateNoIndexCollectionCache(COLLECTION_NAMES.opportunities);
+      break;
     case 'trusted_circle_mutated':
+      invalidateNoIndexCollectionCache(COLLECTION_NAMES.users);
+      invalidateNoIndexCollectionCache(COLLECTION_NAMES.trustedContacts);
+      break;
     case 'profile_updated':
       invalidateNoIndexCollectionCache(COLLECTION_NAMES.users);
       break;

@@ -6,7 +6,6 @@ import {
   getDocFromServer,
   getDocs,
   limit,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -23,13 +22,21 @@ import {
   refreshAuthSessionToken,
 } from '../lib/firebase';
 import {
+  fetchCollectionDocsPaginated,
+  fetchSingleFieldCollectionCached,
+} from './firestoreNoIndex';
+import {
+  filterAndSortActiveMarketplaceListings,
+  partitionTrustedCircleMembers,
+  sortTimestampedDesc,
+} from '../utils/noIndexSortFilter';
+import {
   BLUEPRINT_LIMITS,
   COLLECTION_NAMES,
   canActorUpdateTargetRoleRecord,
   canApproveMarketplaceListing,
   canRolePublishCommunityFeed,
   computeMarketplaceExpiryDate,
-  isMarketplaceListingExpired,
   isSafeMediaUrl,
   isValidFirestoreId,
   resolveBadgeAuditAction,
@@ -59,7 +66,6 @@ import type {
 import {
   isFirebaseErrorCode,
   isUndergroundSupremeAdminUser,
-  toPublicProfileProjection,
 } from '../utils/authValidation';
 import { validateTrustedContactWhatsapp } from '../utils/trustedDirectory';
 import { extractTimestampMs } from '../utils/contextualSearch';
@@ -146,43 +152,17 @@ export async function fetchAdminMemberDirectory(
     includeHiddenForUnderground &&
     isUndergroundSupremeAdminUser(auth.currentUser);
   try {
-    let usersSnap;
-    try {
-      usersSnap = await getDocs(
-        canQueryHidden
-          ? query(
-              collection(db, COLLECTION_NAMES.users),
-              orderBy('createdAt', 'desc'),
-              limit(250)
-            )
-          : query(
-              collection(db, COLLECTION_NAMES.users),
-              where('isHiddenFromDirectory', '==', false),
-              orderBy('createdAt', 'desc'),
-              limit(250)
-            )
-      );
-    } catch (orderErr) {
-      if (
-        !isFirebaseErrorCode(orderErr, 'failed-precondition') &&
-        !isFirebaseErrorCode(orderErr, 'invalid-argument')
-      ) {
-        throw orderErr;
-      }
-      usersSnap = await getDocs(
-        canQueryHidden
-          ? query(collection(db, COLLECTION_NAMES.users), limit(250))
-          : query(
-              collection(db, COLLECTION_NAMES.users),
-              where('isHiddenFromDirectory', '==', false),
-              limit(250)
-            )
-      );
-    }
+    const usersRes = await fetchCollectionDocsPaginated<PublicUserProfile>({
+      collectionName: COLLECTION_NAMES.users,
+      filter: canQueryHidden
+        ? null
+        : { field: 'isHiddenFromDirectory', op: '==', value: false },
+      batchSize: 400,
+      maxDocs: 2400,
+    });
 
     const profileByUid = new Map<string, PublicUserProfile>();
-    for (const item of usersSnap.docs) {
-      const p = item.data() as PublicUserProfile;
+    for (const p of usersRes.items) {
       profileByUid.set(p.uid, p);
     }
 
@@ -778,29 +758,11 @@ export async function toggleMemberAccountSuspensionAtomically(input: {
 
 export async function fetchBadgeAuditLogs(maxItems = 50): Promise<BadgeAuditLog[]> {
   try {
-    let snap;
-    try {
-      snap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.badgeAuditLogs),
-          orderBy('createdAt', 'desc'),
-          limit(maxItems)
-        )
-      );
-    } catch (orderErr) {
-      if (
-        !isFirebaseErrorCode(orderErr, 'failed-precondition') &&
-        !isFirebaseErrorCode(orderErr, 'invalid-argument')
-      ) {
-        throw orderErr;
-      }
-      snap = await getDocs(
-        query(collection(db, COLLECTION_NAMES.badgeAuditLogs), limit(maxItems))
-      );
-    }
-    return sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as BadgeAuditLog)
-    );
+    const res = await fetchCollectionDocsPaginated<BadgeAuditLog>({
+      collectionName: COLLECTION_NAMES.badgeAuditLogs,
+      maxDocs: Math.max(400, maxItems),
+    });
+    return sortByCreatedAtDesc(res.items).slice(0, maxItems);
   } catch (error) {
     handleFirestoreError(
       error,
@@ -814,29 +776,11 @@ export async function fetchAnonymousAuditLogs(
   maxItems = 40
 ): Promise<AnonymousAuditLog[]> {
   try {
-    let snap;
-    try {
-      snap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousAuditLogs),
-          orderBy('createdAt', 'desc'),
-          limit(maxItems)
-        )
-      );
-    } catch (orderErr) {
-      if (
-        !isFirebaseErrorCode(orderErr, 'failed-precondition') &&
-        !isFirebaseErrorCode(orderErr, 'invalid-argument')
-      ) {
-        throw orderErr;
-      }
-      snap = await getDocs(
-        query(collection(db, COLLECTION_NAMES.anonymousAuditLogs), limit(maxItems))
-      );
-    }
-    return sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as AnonymousAuditLog)
-    );
+    const res = await fetchCollectionDocsPaginated<AnonymousAuditLog>({
+      collectionName: COLLECTION_NAMES.anonymousAuditLogs,
+      maxDocs: Math.max(400, maxItems),
+    });
+    return sortByCreatedAtDesc(res.items).slice(0, maxItems);
   } catch (error) {
     handleFirestoreError(
       error,
@@ -862,75 +806,23 @@ export async function fetchTrustedCircleDirectory(): Promise<{
 }> {
   return governanceSingleFlight.run('trusted-circle:directory', async () => {
     try {
-      const [supremeSnap, verifiedSnap, moderatorSnap, contactsSnap] =
-        await Promise.all([
-          getDocs(
-            query(
-              collection(db, COLLECTION_NAMES.users),
-              where('badge', '==', 'supreme_admin'),
-              where('isHiddenFromDirectory', '==', false),
-              limit(50)
-            )
-          ),
-          getDocs(
-            query(
-              collection(db, COLLECTION_NAMES.users),
-              where('badge', '==', 'verified'),
-              where('isHiddenFromDirectory', '==', false),
-              limit(100)
-            )
-          ),
-          getDocs(
-            query(
-              collection(db, COLLECTION_NAMES.users),
-              where('badge', '==', 'moderator'),
-              where('isHiddenFromDirectory', '==', false),
-              limit(100)
-            )
-          ),
-          getDocs(query(collection(db, COLLECTION_NAMES.trustedContacts), limit(120))),
-        ]);
+      const [usersPool, contactsPool] = await Promise.all([
+        fetchSingleFieldCollectionCached<PublicUserProfile>({
+          collectionName: COLLECTION_NAMES.users,
+          filter: { field: 'isHiddenFromDirectory', op: '==', value: false },
+          maxDocs: 2400,
+        }),
+        fetchSingleFieldCollectionCached<TrustedContact>({
+          collectionName: COLLECTION_NAMES.trustedContacts,
+          maxDocs: 500,
+        }),
+      ]);
 
-      const supremeAdmins = supremeSnap.docs
-        .map((item) => item.data() as PublicUserProfile)
-        .filter(
-          (profile) =>
-            profile.badge === 'supreme_admin' &&
-            profile.accountStatus === 'active' &&
-            !profile.isHiddenFromDirectory
-        )
-        .sort((a, b) => a.fullName.localeCompare(b.fullName))
-        .map(toPublicProfileProjection);
+      const { supremeAdmins, verifiedMembers } = partitionTrustedCircleMembers(
+        usersPool.items
+      );
 
-      const verifiedMap = new Map<string, PublicUserProfile>();
-      for (const item of verifiedSnap.docs) {
-        const profile = item.data() as PublicUserProfile;
-        if (
-          profile.badge === 'verified' &&
-          profile.accountStatus === 'active' &&
-          !profile.isHiddenFromDirectory
-        ) {
-          verifiedMap.set(profile.uid, profile);
-        }
-      }
-      for (const item of moderatorSnap.docs) {
-        const profile = item.data() as PublicUserProfile;
-        if (
-          profile.badge === 'moderator' &&
-          profile.isVerified === true &&
-          profile.accountStatus === 'active' &&
-          !profile.isHiddenFromDirectory
-        ) {
-          verifiedMap.set(profile.uid, profile);
-        }
-      }
-
-      const verifiedMembers = Array.from(verifiedMap.values())
-        .sort((a, b) => a.fullName.localeCompare(b.fullName))
-        .map(toPublicProfileProjection);
-
-      const officialContacts = contactsSnap.docs
-        .map((item) => item.data() as TrustedContact)
+      const officialContacts = contactsPool.items
         .filter(
           (contact) =>
             contact.entryType === 'admin_listed_contact' &&
@@ -1123,44 +1015,12 @@ export async function fetchPublicMarketplaceListings(): Promise<
 > {
   return governanceSingleFlight.run('marketplace:public', async () => {
     try {
-      let docs;
-      try {
-        const snap = await getDocs(
-          query(
-            collection(db, COLLECTION_NAMES.marketplaceListings),
-            where('status', '==', 'active'),
-            where('approvalStatus', '==', 'approved'),
-            orderBy('createdAt', 'desc'),
-            limit(80)
-          )
-        );
-        docs = snap.docs;
-      } catch (err) {
-        if (
-          !isFirebaseErrorCode(err, 'failed-precondition') &&
-          !isFirebaseErrorCode(err, 'invalid-argument')
-        ) {
-          throw err;
-        }
-        const fallbackSnap = await getDocs(
-          query(
-            collection(db, COLLECTION_NAMES.marketplaceListings),
-            where('status', '==', 'active'),
-            limit(80)
-          )
-        );
-        docs = fallbackSnap.docs;
-      }
-      const nowMs = Date.now();
-      return sortByCreatedAtDesc(
-        docs
-          .map((item) => item.data() as MarketplaceListing)
-          .filter((listing) => {
-            if (listing.approvalStatus !== 'approved') return false;
-            const exp = extractTimestampMs(listing.expiresAt);
-            return exp === null || !isMarketplaceListingExpired(exp, nowMs);
-          })
-      );
+      const pool = await fetchSingleFieldCollectionCached<MarketplaceListing>({
+        collectionName: COLLECTION_NAMES.marketplaceListings,
+        filter: { field: 'status', op: '==', value: 'active' },
+        maxDocs: 1500,
+      });
+      return filterAndSortActiveMarketplaceListings(pool.items, Date.now());
     } catch (error) {
       handleFirestoreError(
         error,
@@ -1176,16 +1036,12 @@ export async function fetchMyMarketplaceListings(
 ): Promise<MarketplaceListing[]> {
   if (!isValidFirestoreId(ownerUID)) return [];
   try {
-    const snap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.marketplaceListings),
-        where('ownerUID', '==', ownerUID),
-        limit(50)
-      )
-    );
-    return sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as MarketplaceListing)
-    );
+    const res = await fetchCollectionDocsPaginated<MarketplaceListing>({
+      collectionName: COLLECTION_NAMES.marketplaceListings,
+      filter: { field: 'ownerUID', op: '==', value: ownerUID },
+      maxDocs: 400,
+    });
+    return sortTimestampedDesc(res.items);
   } catch (error) {
     handleFirestoreError(
       error,
@@ -1199,34 +1055,12 @@ export async function fetchPendingMarketplaceApprovals(): Promise<
   MarketplaceListing[]
 > {
   try {
-    let snap;
-    try {
-      snap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.marketplaceListings),
-          where('approvalStatus', '==', 'pending_approval'),
-          orderBy('createdAt', 'desc'),
-          limit(60)
-        )
-      );
-    } catch (orderErr) {
-      if (
-        !isFirebaseErrorCode(orderErr, 'failed-precondition') &&
-        !isFirebaseErrorCode(orderErr, 'invalid-argument')
-      ) {
-        throw orderErr;
-      }
-      snap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.marketplaceListings),
-          where('approvalStatus', '==', 'pending_approval'),
-          limit(60)
-        )
-      );
-    }
-    return sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as MarketplaceListing)
-    );
+    const res = await fetchCollectionDocsPaginated<MarketplaceListing>({
+      collectionName: COLLECTION_NAMES.marketplaceListings,
+      filter: { field: 'approvalStatus', op: '==', value: 'pending_approval' },
+      maxDocs: 600,
+    });
+    return sortTimestampedDesc(res.items);
   } catch (error) {
     handleFirestoreError(
       error,

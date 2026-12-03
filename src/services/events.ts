@@ -1,14 +1,9 @@
 import {
-  collection,
   doc,
   getDoc,
-  getDocs,
-  limit,
-  query,
   runTransaction,
   serverTimestamp,
   updateDoc,
-  where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -20,14 +15,22 @@ import {
   type ReactionType,
 } from '../types/database';
 import { isFirebaseErrorCode } from '../utils/authValidation';
-import { extractTimestampMs } from '../utils/contextualSearch';
 import { isCampusEventPublished } from '../utils/events';
 import {
   computeNextReactionTransactionState,
   isFirestoreSdkError,
   runWithFirestoreConnectionRetry,
 } from '../utils/firestoreRetry';
+import {
+  filterAndSortCommentsForTarget,
+  sortEventsChronologicalClient,
+} from '../utils/noIndexSortFilter';
 import { generateFirestoreDocId } from './mediaStorage';
+import {
+  fetchPublishedCommentsPool,
+  fetchSingleFieldCollectionCached,
+  invalidateNoIndexCollectionCache,
+} from './firestoreNoIndex';
 import {
   createSafeMemberNotification,
   fetchPublicProfileProjectionsByUids,
@@ -56,16 +59,14 @@ const eventReactionNotifCooldowns = new Map<string, number>();
 export async function fetchPublishedCampusEvents(): Promise<CampusEvent[]> {
   return eventsSingleFlight.run('events:published', async () => {
     try {
-      const snap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.events),
-          where('published', '==', true),
-          limit(150)
-        )
+      const pool = await fetchSingleFieldCollectionCached<CampusEvent>({
+        collectionName: COLLECTION_NAMES.events,
+        filter: { field: 'published', op: '==', value: true },
+        maxDocs: 1500,
+      });
+      return sortEventsChronologicalClient(
+        pool.items.filter((evt) => isCampusEventPublished(evt))
       );
-      return snap.docs
-        .map((item) => item.data() as CampusEvent)
-        .filter((evt) => isCampusEventPublished(evt));
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.events);
     }
@@ -234,21 +235,12 @@ export async function fetchEventComments(
   if (!isValidFirestoreId(eventId)) return [];
 
   try {
-    const q = query(
-      collection(db, COLLECTION_NAMES.postComments),
-      where('postId', '==', eventId),
-      where('status', '==', 'published'),
-      limit(150)
-    );
-    const snap = await getDocs(q);
-    const items = snap.docs
-      .map((item) => item.data() as PostComment)
-      .filter((c) => !c.targetCollection || c.targetCollection === 'events')
-      .sort((a, b) => {
-        const aMs = extractTimestampMs(a.createdAt) ?? 0;
-        const bMs = extractTimestampMs(b.createdAt) ?? 0;
-        return aMs - bMs;
-      });
+    const pool = await fetchPublishedCommentsPool(COLLECTION_NAMES.postComments);
+    const items = filterAndSortCommentsForTarget<PostComment>({
+      comments: pool.items as unknown as PostComment[],
+      postId: eventId,
+      targetCollection: 'events',
+    });
     return await hydrateCommentAuthors(items);
   } catch (error) {
     handleFirestoreError(
@@ -461,6 +453,7 @@ export async function addEventComment(input: {
       );
     }
 
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
     notifyEventCommentMutated(input.eventId, nextCount);
 
     const nowMs = Date.now();
@@ -509,6 +502,7 @@ export async function editEventComment(input: {
         updatedAt: serverTimestamp(),
       })
     );
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
   } catch (error) {
     if (!isFirestoreSdkError(error)) {
       throw error;
@@ -554,6 +548,7 @@ export async function deleteEventComment(input: {
         return computedNextCount;
       })
     );
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
     notifyEventCommentMutated(input.eventId, nextCount);
     return nextCount;
   } catch (error) {

@@ -1,16 +1,7 @@
 import {
-  collection,
   doc,
   getDoc,
   getDocFromServer,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  startAfter,
-  where,
-  type DocumentData,
-  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
@@ -57,6 +48,15 @@ import {
   SingleFlightRegistry,
   stripFirestoreCursor,
 } from '../utils/cacheSync';
+import {
+  fetchPublishedCollectionCached,
+  fetchSingleFieldCollectionCached,
+} from './firestoreNoIndex';
+import {
+  sliceWithOffsetCursor,
+  sortEventsChronologicalClient,
+  sortTimestampedDesc,
+} from '../utils/noIndexSortFilter';
 import { registerSearchCacheInvalidator } from './cacheInvalidation';
 import { fetchPublicProfileProjectionsByUids } from './firestoreFoundation';
 import { fetchMarketplaceSellersMap } from './governance';
@@ -81,9 +81,14 @@ export type SearchCollectionKey =
   | 'opportunities'
   | 'trustedCircle';
 
+export interface SearchSliceCursor {
+  mode: 'offset';
+  offset: number;
+}
+
 export interface SearchSliceState<T> {
   items: T[];
-  cursor: QueryDocumentSnapshot<DocumentData> | null;
+  cursor: SearchSliceCursor | null;
   hasMore: boolean;
   loaded: boolean;
   error: boolean;
@@ -171,12 +176,18 @@ function getBundleCacheKey(rawQuery: string): string {
 function serializeSearchSlice<T>(
   slice: SearchSliceState<T>
 ): SearchSliceState<T> {
+  const slicedItems = slice.items.slice(0, 30);
+  const preservedCursor =
+    slice.items.length > 30
+      ? ({ mode: 'offset', offset: 30 } as SearchSliceCursor)
+      : stripFirestoreCursor(slice.cursor);
   return {
-    items: slice.items.slice(0, 30),
-    cursor: stripFirestoreCursor(
-      slice.cursor as unknown as { mode: string } | null
-    ) as QueryDocumentSnapshot<DocumentData> | null,
-    hasMore: false,
+    items: slicedItems,
+    cursor: preservedCursor,
+    hasMore:
+      slice.items.length > 30
+        ? true
+        : Boolean(slice.hasMore && preservedCursor !== null),
     loaded: slice.loaded,
     error: slice.error,
   };
@@ -262,28 +273,34 @@ export async function hydrateCachedSearchBundle(
 
   if (!stored) return null;
 
+  const normalizeStoredSlice = <T,>(
+    slice?: SearchSliceState<T>,
+    sanitizeItems?: (items: T[]) => T[]
+  ): SearchSliceState<T> => {
+    if (!slice) return createEmptySlice<T>();
+    const cursor = stripFirestoreCursor(
+      slice.cursor as unknown as { mode: string } | null
+    );
+    return {
+      ...slice,
+      items: sanitizeItems ? sanitizeItems(slice.items ?? []) : slice.items ?? [],
+      cursor,
+      hasMore: Boolean(slice.hasMore && cursor !== null),
+    };
+  };
+
   const hydrated: SearchDiscoveryBundle = {
     normalizedQuery: stored.normalizedQuery,
-    posts: { ...(stored.posts ?? createEmptySlice()), cursor: null },
-    updates: { ...(stored.updates ?? createEmptySlice()), cursor: null },
+    posts: normalizeStoredSlice(stored.posts),
+    updates: normalizeStoredSlice(stored.updates),
     updateAuthors: deserializeRecordMap(stored.updateAuthors),
-    people: { ...(stored.people ?? createEmptySlice()), cursor: null },
-    anonymous: {
-      ...(stored.anonymous ?? createEmptySlice()),
-      items: sanitizeAnonymousPostsForCache(stored.anonymous?.items ?? []),
-      cursor: null,
-    },
-    marketplace: { ...(stored.marketplace ?? createEmptySlice()), cursor: null },
+    people: normalizeStoredSlice(stored.people),
+    anonymous: normalizeStoredSlice(stored.anonymous, sanitizeAnonymousPostsForCache),
+    marketplace: normalizeStoredSlice(stored.marketplace),
     marketplaceSellers: deserializeRecordMap(stored.marketplaceSellers),
-    events: { ...(stored.events ?? createEmptySlice()), cursor: null },
-    opportunities: {
-      ...(stored.opportunities ?? createEmptySlice()),
-      cursor: null,
-    },
-    trustedCircle: {
-      ...(stored.trustedCircle ?? createEmptySlice()),
-      cursor: null,
-    },
+    events: normalizeStoredSlice(stored.events),
+    opportunities: normalizeStoredSlice(stored.opportunities),
+    trustedCircle: normalizeStoredSlice(stored.trustedCircle),
     updatedAt: stored.updatedAt,
   };
   bundleCache.set(key, hydrated);
@@ -358,9 +375,8 @@ async function hydrateAuthorsByUids(
   }
 
   if (missing.length > 0) {
-    const fetched = await fetchPublicProfileProjectionsByUids(
-      Array.from(new Set(missing)).slice(0, 30)
-    );
+    const uniqueMissing = Array.from(new Set(missing)).slice(0, 120);
+    const fetched = await fetchPublicProfileProjectionsByUids(uniqueMissing);
     for (const uid of missing) {
       const projection = fetched.get(uid) ?? null;
       authorProjectionCache.set(uid, projection);
@@ -556,65 +572,56 @@ export async function refreshPeopleProjections(
   return { items, removedUsernames, updatedAny };
 }
 
+function toSliceOffset(cursor: SearchSliceCursor | null): number {
+  return cursor?.mode === 'offset' ? Math.max(0, cursor.offset) : 0;
+}
+
+function toSliceCursor(nextOffset: number | null): SearchSliceCursor | null {
+  return nextOffset !== null ? { mode: 'offset', offset: nextOffset } : null;
+}
+
 async function fetchPeopleBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<SearchSliceState<PublicProfileProjection>> {
-  const MAX_SCAN_BATCHES = 4;
+  const offset = toSliceOffset(cursor);
   const collectedByUid = new Map<string, PublicUserProfile>();
 
-  const directProfilesPromise = !cursor
-    ? resolveDirectMemberMatches(rawQuery)
-    : Promise.resolve([] as PublicUserProfile[]);
+  const [directProfiles, pool] = await Promise.all([
+    offset === 0
+      ? resolveDirectMemberMatches(rawQuery)
+      : Promise.resolve([] as PublicUserProfile[]),
+    fetchSingleFieldCollectionCached<PublicUserProfile>({
+      collectionName: COLLECTION_NAMES.users,
+      filter: { field: 'isHiddenFromDirectory', op: '==', value: false },
+      batchSize: 400,
+      maxDocs: 2400,
+    }),
+  ]);
 
-  let currentCursor = cursor;
-  let hasMore = false;
-  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = cursor;
-  let matchedProfiles: PublicProfileProjection[] = [];
-
-  for (let batchIdx = 0; batchIdx < MAX_SCAN_BATCHES; batchIdx += 1) {
-    const q = query(
-      collection(db, COLLECTION_NAMES.users),
-      where('isHiddenFromDirectory', '==', false),
-      ...(currentCursor ? [startAfter(currentCursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    );
-    const snap = await getDocs(q);
-    hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-    const pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-    lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-    currentCursor = lastDoc;
-
-    for (const d of pageDocs) {
-      const p = d.data() as PublicUserProfile;
-      if (!p.isHiddenFromDirectory && p.accountStatus === 'active') {
-        cacheDiscoveredUserProfile(p);
-        collectedByUid.set(p.uid, p);
-      }
-    }
-
-    const directProfiles =
-      batchIdx === 0 ? await directProfilesPromise : [];
-    for (const dp of directProfiles) {
-      if (!collectedByUid.has(dp.uid)) {
-        collectedByUid.set(dp.uid, dp);
-      }
-    }
-
-    matchedProfiles = filterMemberMatches(
-      Array.from(collectedByUid.values()),
-      rawQuery
-    );
-
-    if (matchedProfiles.length >= 10 || !hasMore || !lastDoc) {
-      break;
+  for (const p of pool.items) {
+    if (!p.isHiddenFromDirectory && p.accountStatus === 'active') {
+      cacheDiscoveredUserProfile(p);
+      collectedByUid.set(p.uid, p);
     }
   }
 
+  for (const dp of directProfiles) {
+    if (!collectedByUid.has(dp.uid)) {
+      collectedByUid.set(dp.uid, dp);
+    }
+  }
+
+  const matchedProfiles = filterMemberMatches(
+    Array.from(collectedByUid.values()),
+    rawQuery
+  );
+  const page = sliceWithOffsetCursor(matchedProfiles, SEARCH_BATCH_SIZE, offset);
+
   return {
-    items: matchedProfiles,
-    cursor: hasMore ? lastDoc : null,
-    hasMore,
+    items: page.items,
+    cursor: toSliceCursor(page.nextOffset),
+    hasMore: page.hasMore,
     loaded: true,
     error: false,
   };
@@ -622,39 +629,14 @@ async function fetchPeopleBatch(
 
 async function fetchPostsBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<SearchSliceState<SearchableCommunityPostItem>> {
-  let pageDocs: QueryDocumentSnapshot<DocumentData>[];
-  let hasMore: boolean;
-
-  try {
-    const orderedQuery = query(
-      collection(db, COLLECTION_NAMES.posts),
-      where('status', '==', 'published'),
-      orderBy('createdAt', 'desc'),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    );
-    const snap = await getDocs(orderedQuery);
-    hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-    pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-  } catch (err) {
-    if (!isFirebaseErrorCode(err, 'failed-precondition') || cursor) {
-      throw err;
-    }
-    const fallbackSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.posts),
-        where('status', '==', 'published'),
-        limit(SEARCH_BATCH_SIZE)
-      )
-    );
-    pageDocs = fallbackSnap.docs;
-    hasMore = false;
-  }
-
-  const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-  const rawPosts = pageDocs.map((d) => d.data() as CommunityPost);
+  const offset = toSliceOffset(cursor);
+  const pool = await fetchPublishedCollectionCached<CommunityPost>(
+    COLLECTION_NAMES.posts,
+    2400
+  );
+  const rawPosts = sortTimestampedDesc(pool.items);
   const authorMap = await hydrateAuthorsByUids(rawPosts.map((p) => p.ownerUID));
 
   const searchable: SearchableCommunityPostItem[] = rawPosts.map((post) => ({
@@ -662,10 +644,13 @@ async function fetchPostsBatch(
     author: authorMap.get(post.ownerUID) ?? null,
   }));
 
+  const matched = filterCommunityPosts(searchable, rawQuery);
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
+
   return {
-    items: filterCommunityPosts(searchable, rawQuery),
-    cursor: hasMore ? lastDoc : null,
-    hasMore,
+    items: page.items,
+    cursor: toSliceCursor(page.nextOffset),
+    hasMore: page.hasMore,
     loaded: true,
     error: false,
   };
@@ -673,46 +658,23 @@ async function fetchPostsBatch(
 
 async function fetchUpdatesBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<{
   slice: SearchSliceState<AdminUpdate>;
   authors: Map<string, PublicProfileProjection>;
 }> {
-  let pageDocs: QueryDocumentSnapshot<DocumentData>[];
-  let hasMore: boolean;
-
-  try {
-    const orderedQuery = query(
-      collection(db, COLLECTION_NAMES.updates),
-      where('status', '==', 'published'),
-      orderBy('createdAt', 'desc'),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    );
-    const snap = await getDocs(orderedQuery);
-    hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-    pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-  } catch (err) {
-    if (!isFirebaseErrorCode(err, 'failed-precondition') || cursor) {
-      throw err;
-    }
-    const fallbackSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.updates),
-        where('status', '==', 'published'),
-        limit(SEARCH_BATCH_SIZE)
-      )
-    );
-    pageDocs = fallbackSnap.docs;
-    hasMore = false;
-  }
-
-  const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-  const rawUpdates = pageDocs.map((d) => d.data() as AdminUpdate);
+  const offset = toSliceOffset(cursor);
+  const pool = await fetchPublishedCollectionCached<AdminUpdate>(
+    COLLECTION_NAMES.updates,
+    1200
+  );
+  const rawUpdates = sortTimestampedDesc(pool.items);
   const matched = filterAdminUpdates(rawUpdates, rawQuery);
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
+
   const publicUids = Array.from(
     new Set(
-      matched
+      page.items
         .filter((u) => u.authorMode === 'public_admin' && u.ownerUID)
         .map((u) => u.ownerUID!)
     )
@@ -724,9 +686,9 @@ async function fetchUpdatesBatch(
 
   return {
     slice: {
-      items: matched,
-      cursor: hasMore ? lastDoc : null,
-      hasMore,
+      items: page.items,
+      cursor: toSliceCursor(page.nextOffset),
+      hasMore: page.hasMore,
       loaded: true,
       error: false,
     },
@@ -736,44 +698,23 @@ async function fetchUpdatesBatch(
 
 async function fetchAnonymousBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<SearchSliceState<AnonymousPost>> {
-  let pageDocs: QueryDocumentSnapshot<DocumentData>[];
-  let hasMore: boolean;
-
-  try {
-    const orderedQuery = query(
-      collection(db, COLLECTION_NAMES.anonymousPosts),
-      where('status', '==', 'published'),
-      orderBy('createdAt', 'desc'),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    );
-    const snap = await getDocs(orderedQuery);
-    hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-    pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-  } catch (err) {
-    if (!isFirebaseErrorCode(err, 'failed-precondition') || cursor) {
-      throw err;
-    }
-    const fallbackSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.anonymousPosts),
-        where('status', '==', 'published'),
-        limit(SEARCH_BATCH_SIZE)
-      )
-    );
-    pageDocs = fallbackSnap.docs;
-    hasMore = false;
-  }
-
-  const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-  const rawDocs = pageDocs.map((d) => d.data() as Record<string, unknown>);
+  const offset = toSliceOffset(cursor);
+  const pool = await fetchPublishedCollectionCached<Record<string, unknown>>(
+    COLLECTION_NAMES.anonymousPosts,
+    2400
+  );
+  const rawDocs = sortTimestampedDesc(
+    pool.items as Array<Record<string, unknown> & { createdAt?: unknown; id?: string }>
+  );
+  const matched = filterAnonymousPosts(rawDocs, rawQuery);
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
 
   return {
-    items: filterAnonymousPosts(rawDocs, rawQuery),
-    cursor: hasMore ? lastDoc : null,
-    hasMore,
+    items: page.items,
+    cursor: toSliceCursor(page.nextOffset),
+    hasMore: page.hasMore,
     loaded: true,
     error: false,
   };
@@ -781,36 +722,33 @@ async function fetchAnonymousBatch(
 
 async function fetchMarketplaceBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<{
   slice: SearchSliceState<MarketplaceListing>;
   sellers: Map<string, PublicProfileProjection>;
 }> {
-  const snap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.marketplaceListings),
-      where('status', '==', 'active'),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    )
-  );
-  const hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-  const pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-  const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-  const listings = pageDocs.map((d) => d.data() as MarketplaceListing);
+  const offset = toSliceOffset(cursor);
+  const pool = await fetchSingleFieldCollectionCached<MarketplaceListing>({
+    collectionName: COLLECTION_NAMES.marketplaceListings,
+    filter: { field: 'status', op: '==', value: 'active' },
+    batchSize: 400,
+    maxDocs: 2400,
+  });
+  const listings = sortTimestampedDesc(pool.items);
   const matched = filterMarketplaceListings(listings, rawQuery);
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
   const sellers =
-    matched.length > 0
-      ? await fetchMarketplaceSellersMap(matched).catch(
+    page.items.length > 0
+      ? await fetchMarketplaceSellersMap(page.items).catch(
           () => new Map<string, PublicProfileProjection>()
         )
       : new Map<string, PublicProfileProjection>();
 
   return {
     slice: {
-      items: matched,
-      cursor: hasMore ? lastDoc : null,
-      hasMore,
+      items: page.items,
+      cursor: toSliceCursor(page.nextOffset),
+      hasMore: page.hasMore,
       loaded: true,
       error: false,
     },
@@ -820,27 +758,25 @@ async function fetchMarketplaceBatch(
 
 async function fetchEventsBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<SearchSliceState<CampusEvent>> {
-  const snap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.events),
-      where('published', '==', true),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    )
+  const offset = toSliceOffset(cursor);
+  const pool = await fetchSingleFieldCollectionCached<CampusEvent>({
+    collectionName: COLLECTION_NAMES.events,
+    filter: { field: 'published', op: '==', value: true },
+    batchSize: 300,
+    maxDocs: 1200,
+  });
+  const events = sortEventsChronologicalClient(
+    pool.items.filter((evt) => isCampusEventPublished(evt))
   );
-  const hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-  const pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-  const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-  const events = pageDocs
-    .map((d) => d.data() as CampusEvent)
-    .filter((evt) => isCampusEventPublished(evt));
+  const matched = filterCampusEvents(events, rawQuery);
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
 
   return {
-    items: filterCampusEvents(events, rawQuery),
-    cursor: hasMore ? lastDoc : null,
-    hasMore,
+    items: page.items,
+    cursor: toSliceCursor(page.nextOffset),
+    hasMore: page.hasMore,
     loaded: true,
     error: false,
   };
@@ -848,44 +784,28 @@ async function fetchEventsBatch(
 
 async function fetchOpportunitiesBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<SearchSliceState<Opportunity>> {
-  let pageDocs: QueryDocumentSnapshot<DocumentData>[];
-  let hasMore: boolean;
-
-  try {
-    const orderedQuery = query(
-      collection(db, COLLECTION_NAMES.opportunities),
-      where('status', '==', 'active'),
-      orderBy('expiresAt', 'asc'),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    );
-    const snap = await getDocs(orderedQuery);
-    hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-    pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-  } catch (err) {
-    if (!isFirebaseErrorCode(err, 'failed-precondition') || cursor) {
-      throw err;
-    }
-    const fallbackSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.opportunities),
-        where('status', '==', 'active'),
-        limit(SEARCH_BATCH_SIZE)
-      )
-    );
-    pageDocs = fallbackSnap.docs;
-    hasMore = false;
-  }
-
-  const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-  const opps = pageDocs.map((d) => d.data() as Opportunity);
+  const offset = toSliceOffset(cursor);
+  const pool = await fetchSingleFieldCollectionCached<Opportunity>({
+    collectionName: COLLECTION_NAMES.opportunities,
+    filter: { field: 'status', op: '==', value: 'active' },
+    batchSize: 300,
+    maxDocs: 1200,
+  });
+  const opps = [...pool.items].sort((a, b) => {
+    const aMs = extractTimestampMs(a.expiresAt) ?? Number.MAX_SAFE_INTEGER;
+    const bMs = extractTimestampMs(b.expiresAt) ?? Number.MAX_SAFE_INTEGER;
+    if (aMs !== bMs) return aMs - bMs;
+    return (extractTimestampMs(b.createdAt) ?? 0) - (extractTimestampMs(a.createdAt) ?? 0);
+  });
+  const matched = filterOpportunities(opps, rawQuery);
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
 
   return {
-    items: filterOpportunities(opps, rawQuery),
-    cursor: hasMore ? lastDoc : null,
-    hasMore,
+    items: page.items,
+    cursor: toSliceCursor(page.nextOffset),
+    hasMore: page.hasMore,
     loaded: true,
     error: false,
   };
@@ -893,24 +813,21 @@ async function fetchOpportunitiesBatch(
 
 async function fetchTrustedCircleBatch(
   rawQuery: string,
-  cursor: QueryDocumentSnapshot<DocumentData> | null
+  cursor: SearchSliceCursor | null
 ): Promise<SearchSliceState<TrustedContact>> {
-  const snap = await getDocs(
-    query(
-      collection(db, COLLECTION_NAMES.trustedContacts),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(SEARCH_BATCH_SIZE + 1)
-    )
-  );
-  const hasMore = snap.docs.length > SEARCH_BATCH_SIZE;
-  const pageDocs = snap.docs.slice(0, SEARCH_BATCH_SIZE);
-  const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-  const contacts = pageDocs.map((d) => d.data() as TrustedContact);
+  const offset = toSliceOffset(cursor);
+  const pool = await fetchSingleFieldCollectionCached<TrustedContact>({
+    collectionName: COLLECTION_NAMES.trustedContacts,
+    batchSize: 300,
+    maxDocs: 1200,
+  });
+  const matched = filterTrustedContacts(pool.items, rawQuery);
+  const page = sliceWithOffsetCursor(matched, SEARCH_BATCH_SIZE, offset);
 
   return {
-    items: filterTrustedContacts(contacts, rawQuery),
-    cursor: hasMore ? lastDoc : null,
-    hasMore,
+    items: page.items,
+    cursor: toSliceCursor(page.nextOffset),
+    hasMore: page.hasMore,
     loaded: true,
     error: false,
   };
@@ -1262,52 +1179,41 @@ export async function fetchSearchSuggestionSeed(): Promise<SearchSuggestionSeed>
   return searchSingleFlight.run('search:seed', async () => {
     const [usersResult, postsResult, eventsResult, oppsResult, mktResult] =
       await Promise.allSettled([
-        getDocs(
-          query(
-            collection(db, COLLECTION_NAMES.users),
-            where('isHiddenFromDirectory', '==', false),
-            limit(60)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, COLLECTION_NAMES.posts),
-            where('status', '==', 'published'),
-            orderBy('createdAt', 'desc'),
-            limit(12)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, COLLECTION_NAMES.events),
-            where('published', '==', true),
-            limit(10)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, COLLECTION_NAMES.opportunities),
-            where('status', '==', 'active'),
-            limit(10)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, COLLECTION_NAMES.marketplaceListings),
-            where('status', '==', 'active'),
-            limit(10)
-          )
-        ),
+        fetchSingleFieldCollectionCached<PublicUserProfile>({
+          collectionName: COLLECTION_NAMES.users,
+          filter: { field: 'isHiddenFromDirectory', op: '==', value: false },
+          batchSize: 400,
+          maxDocs: 2400,
+        }),
+        fetchPublishedCollectionCached<CommunityPost>(COLLECTION_NAMES.posts, 2400),
+        fetchSingleFieldCollectionCached<CampusEvent>({
+          collectionName: COLLECTION_NAMES.events,
+          filter: { field: 'published', op: '==', value: true },
+          batchSize: 300,
+          maxDocs: 1200,
+        }),
+        fetchSingleFieldCollectionCached<Opportunity>({
+          collectionName: COLLECTION_NAMES.opportunities,
+          filter: { field: 'status', op: '==', value: 'active' },
+          batchSize: 300,
+          maxDocs: 1200,
+        }),
+        fetchSingleFieldCollectionCached<MarketplaceListing>({
+          collectionName: COLLECTION_NAMES.marketplaceListings,
+          filter: { field: 'status', op: '==', value: 'active' },
+          batchSize: 400,
+          maxDocs: 2400,
+        }),
       ]);
 
     const members: PublicProfileProjection[] = [];
     if (usersResult.status === 'fulfilled') {
-      for (const d of usersResult.value.docs) {
-        const profile = d.data() as PublicUserProfile;
+      for (const profile of usersResult.value.items) {
         const proj = cacheDiscoveredUserProfile(profile);
         if (proj) {
           members.push(proj);
         }
+        if (members.length >= 80) break;
       }
     }
 
@@ -1327,22 +1233,19 @@ export async function fetchSearchSuggestionSeed(): Promise<SearchSuggestionSeed>
     };
 
     if (postsResult.status === 'fulfilled') {
-      for (const d of postsResult.value.docs) {
-        const p = d.data() as CommunityPost;
+      for (const p of sortTimestampedDesc(postsResult.value.items).slice(0, 15)) {
         addTerm(p.title, `Post · ${p.category}`, 'posts');
       }
     }
     if (eventsResult.status === 'fulfilled') {
-      for (const d of eventsResult.value.docs) {
-        const ev = d.data() as CampusEvent;
+      for (const ev of sortEventsChronologicalClient(eventsResult.value.items).slice(0, 12)) {
         if (isCampusEventPublished(ev) && ev.status !== 'cancelled') {
           addTerm(ev.title, `Event · ${ev.venue}`, 'upcoming-events');
         }
       }
     }
     if (oppsResult.status === 'fulfilled') {
-      for (const d of oppsResult.value.docs) {
-        const opp = d.data() as Opportunity;
+      for (const opp of sortTimestampedDesc(oppsResult.value.items).slice(0, 12)) {
         addTerm(
           opp.title,
           `Opportunity · ${opp.organisation}`,
@@ -1351,8 +1254,7 @@ export async function fetchSearchSuggestionSeed(): Promise<SearchSuggestionSeed>
       }
     }
     if (mktResult.status === 'fulfilled') {
-      for (const d of mktResult.value.docs) {
-        const m = d.data() as MarketplaceListing;
+      for (const m of sortTimestampedDesc(mktResult.value.items).slice(0, 12)) {
         if (m.approvalStatus === 'approved') {
           addTerm(m.title, `Marketplace · ${m.category}`, 'marketplace');
         }

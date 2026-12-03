@@ -6,7 +6,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   AlertCircle,
   Loader2,
@@ -19,6 +18,7 @@ import { useActiveBackgroundRefresh } from '../../hooks/useActiveBackgroundRefre
 import {
   fetchOfficialUpdatesPage,
   fetchSingleOfficialUpdate,
+  type OfficialUpdatesCursor,
 } from '../../services/adminUpdates';
 import { subscribeCacheMutations } from '../../services/cacheInvalidation';
 import {
@@ -96,9 +96,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
   const [hasMore, setHasMore] = useState<boolean>(
     () => initialSnap?.hasMore ?? false
   );
-  const [cursor, setCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(
-    null
-  );
+  const [cursor, setCursor] = useState<OfficialUpdatesCursor | null>(null);
   const [loading, setLoading] = useState<boolean>(() => !initialSnap);
   const [loadingMore, setLoadingMore] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

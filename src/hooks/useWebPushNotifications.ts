@@ -4,6 +4,8 @@ import {
   disableCurrentDevicePushSubscription,
   fetchConfiguredVapidPublicKey,
   readDevicePushOptOut,
+  readPendingPushSyncMarker,
+  readSyncedPushMarker,
   subscribeDeviceToWebPush,
   verifyStoredPushSubscriptionForUser,
   writeDevicePushOptOut,
@@ -46,6 +48,9 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
       : 'unsupported'
   );
   const [verifiedForUid, setVerifiedForUid] = useState<string | null>(null);
+  const [verifiedCheckDoneForUid, setVerifiedCheckDoneForUid] = useState<
+    string | null
+  >(null);
   const [optedOutOverride, setOptedOutOverride] = useState<{
     uid: string;
     optedOut: boolean;
@@ -127,6 +132,7 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
       ) {
         void verifyStoredPushSubscriptionForUser(user.uid).then((verified) => {
           if (!cancelled) {
+            setVerifiedCheckDoneForUid(user.uid);
             setVerifiedForUid(verified ? user.uid : null);
           }
         });
@@ -134,6 +140,15 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
     };
 
     syncPushSubscription();
+
+    const handleVisibleSync = () => {
+      if (document.visibilityState === 'visible') {
+        syncPushSubscription();
+      }
+    };
+    window.addEventListener('online', syncPushSubscription);
+    window.addEventListener('focus', syncPushSubscription);
+    document.addEventListener('visibilitychange', handleVisibleSync);
 
     const hasServiceWorker =
       typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
@@ -155,6 +170,9 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', syncPushSubscription);
+      window.removeEventListener('focus', syncPushSubscription);
+      document.removeEventListener('visibilitychange', handleVisibleSync);
       if (hasServiceWorker) {
         navigator.serviceWorker.removeEventListener(
           'controllerchange',
@@ -223,6 +241,7 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
       }
 
       if (resolvedPermission !== 'granted') {
+        setVerifiedCheckDoneForUid(user.uid);
         setVerifiedForUid(null);
         if (resolvedPermission === 'default') {
           setErrorMessage(
@@ -239,6 +258,7 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
       );
       setVapidConfigured(Boolean(configuredKey));
       if (!configuredKey) {
+        setVerifiedCheckDoneForUid(user.uid);
         setVerifiedForUid(null);
         setErrorMessage(
           'Browser notifications are allowed. Closed-browser background alerts will activate once server Web Push keys are added to your deployment.'
@@ -247,10 +267,12 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
       }
 
       await subscribeDeviceToWebPush(user.uid, configuredKey);
+      setVerifiedCheckDoneForUid(user.uid);
       setVerifiedForUid(user.uid);
       setVapidConfigured(true);
       return true;
     } catch (err) {
+      setVerifiedCheckDoneForUid(user.uid);
       setVerifiedForUid(null);
       const message =
         err instanceof Error && err.message
@@ -269,6 +291,7 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
     writeDevicePushOptOut(user.uid, true);
     setOptedOutOverride({ uid: user.uid, optedOut: true });
     await disableCurrentDevicePushSubscription(user.uid, { markOptedOut: true });
+    setVerifiedCheckDoneForUid(user.uid);
     setVerifiedForUid(null);
   }, [user]);
 
@@ -283,13 +306,18 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
         : readDevicePushOptOut(user.uid))
   );
 
+  const hasLocalDeviceMarker = Boolean(
+    user && (readSyncedPushMarker(user.uid) || readPendingPushSyncMarker(user.uid))
+  );
+
   const isSubscribedForUser = Boolean(
     user &&
       !isSuspended &&
       !isOptedOut &&
       capability.canShowEnableButton &&
       permission === 'granted' &&
-      verifiedForUid === user.uid
+      (verifiedForUid === user.uid ||
+        (verifiedCheckDoneForUid !== user.uid && hasLocalDeviceMarker))
   );
 
   const status = resolveWebPushUiStatus({

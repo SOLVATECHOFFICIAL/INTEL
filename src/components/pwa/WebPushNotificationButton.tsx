@@ -339,6 +339,7 @@ export const WebPushNotificationButton: React.FC<
   }
 
   const isEnabling = status === 'enabling';
+  const enablingLabel = permission === 'granted' ? 'Activating...' : 'Requesting...';
   const showVapidPendingHint = vapidConfigured === false;
 
   if (variant === 'banner') {
@@ -391,7 +392,7 @@ export const WebPushNotificationButton: React.FC<
             ) : (
               <Bell className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{isEnabling ? 'Requesting...' : 'Allow Notifications'}</span>
+            <span>{isEnabling ? enablingLabel : 'Allow Notifications'}</span>
           </button>
 
           {dismissible && (
@@ -431,7 +432,7 @@ export const WebPushNotificationButton: React.FC<
             ) : (
               <Bell className="h-4 w-4 text-[#1E88E5] dark:text-sky-400" aria-hidden="true" />
             )}
-            <span>{isEnabling ? 'Requesting...' : 'Allow Notifications'}</span>
+            <span>{isEnabling ? enablingLabel : 'Allow Notifications'}</span>
           </span>
         </button>
         {errorMessage && (
@@ -460,7 +461,7 @@ export const WebPushNotificationButton: React.FC<
         ) : (
           <Bell className="h-4 w-4" aria-hidden="true" />
         )}
-        <span>{isEnabling ? 'Requesting...' : 'Allow Notifications'}</span>
+        <span>{isEnabling ? enablingLabel : 'Allow Notifications'}</span>
       </button>
 
       {status === 'ready_to_enable' && (

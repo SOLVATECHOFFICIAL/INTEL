@@ -6,7 +6,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -15,7 +14,6 @@ import {
   writeBatch,
   type FieldValue,
   type Query,
-  type QuerySnapshot,
   type WriteBatch,
 } from 'firebase/firestore';
 import {
@@ -67,7 +65,6 @@ import {
 } from '../utils/adminPermissions';
 import {
   canRevealAnonymousAuthor,
-  isFirebaseErrorCode,
   toPublicProfileProjection,
 } from '../utils/authValidation';
 import { validateTrustedContactWhatsapp } from '../utils/trustedDirectory';
@@ -126,23 +123,8 @@ import {
   triggerBestEffortPushBroadcast,
   triggerBestEffortPushDispatch,
 } from './webPush';
-
-async function getDocsWithOrderFallback(
-  orderedQuery: Query,
-  fallbackQuery: Query
-): Promise<QuerySnapshot> {
-  try {
-    return await getDocs(orderedQuery);
-  } catch (err) {
-    if (
-      isFirebaseErrorCode(err, 'failed-precondition') ||
-      isFirebaseErrorCode(err, 'invalid-argument')
-    ) {
-      return await getDocs(fallbackQuery);
-    }
-    throw err;
-  }
-}
+import { fetchCollectionDocsPaginated } from './firestoreNoIndex';
+import { sortEventsChronologicalClient } from '../utils/noIndexSortFilter';
 
 async function safeGetServerCount(q: Query): Promise<number | null> {
   try {
@@ -263,60 +245,8 @@ export async function fetchPlatformOverviewData(input: {
     isFullAdmin && canRevealAnonymousAuthor(auth.currentUser);
 
   try {
-    const usersOrderedQuery = query(
-      collection(db, COLLECTION_NAMES.users),
-      where('isHiddenFromDirectory', '==', false),
-      orderBy('createdAt', 'desc'),
-      limit(500)
-    );
-    const usersFallbackQuery = query(
-      collection(db, COLLECTION_NAMES.users),
-      where('isHiddenFromDirectory', '==', false),
-      limit(500)
-    );
-
-    const oppsOrderedQuery = isFullAdmin
-      ? query(
-          collection(db, COLLECTION_NAMES.opportunities),
-          orderBy('createdAt', 'desc'),
-          limit(250)
-        )
-      : query(
-          collection(db, COLLECTION_NAMES.opportunities),
-          where('status', 'in', ['active', 'expired']),
-          orderBy('createdAt', 'desc'),
-          limit(250)
-        );
-    const oppsFallbackQuery = isFullAdmin
-      ? query(collection(db, COLLECTION_NAMES.opportunities), limit(250))
-      : query(
-          collection(db, COLLECTION_NAMES.opportunities),
-          where('status', 'in', ['active', 'expired']),
-          limit(250)
-        );
-
-    const eventsOrderedQuery = isFullAdmin
-      ? query(
-          collection(db, COLLECTION_NAMES.events),
-          orderBy('eventDate', 'asc'),
-          limit(250)
-        )
-      : query(
-          collection(db, COLLECTION_NAMES.events),
-          where('published', '==', true),
-          orderBy('eventDate', 'asc'),
-          limit(250)
-        );
-    const eventsFallbackQuery = isFullAdmin
-      ? query(collection(db, COLLECTION_NAMES.events), limit(250))
-      : query(
-          collection(db, COLLECTION_NAMES.events),
-          where('published', '==', true),
-          limit(250)
-        );
-
     const [
-      usersSnap,
+      usersResult,
       postsCountServer,
       anonPostsCountServer,
       totalUsersServer,
@@ -326,15 +256,20 @@ export async function fetchPlatformOverviewData(input: {
       pendingReportsServer,
       postsSnapFallback,
       anonPostsSnapFallback,
-      listingsSnap,
-      oppsSnap,
-      eventsSnap,
-      reportsSnap,
+      listingsResult,
+      oppsResult,
+      eventsResult,
+      reportsResult,
       badgeLogs,
       adminLogs,
       anonLogs,
     ] = await Promise.all([
-      getDocsWithOrderFallback(usersOrderedQuery, usersFallbackQuery),
+      fetchCollectionDocsPaginated<PublicUserProfile>({
+        collectionName: COLLECTION_NAMES.users,
+        filter: { field: 'isHiddenFromDirectory', op: '==', value: false },
+        batchSize: 400,
+        maxDocs: 1200,
+      }),
       safeGetServerCount(
         query(collection(db, COLLECTION_NAMES.posts), where('status', '==', 'published'))
       ),
@@ -379,40 +314,46 @@ export async function fetchPlatformOverviewData(input: {
           limit(100)
         )
       ).catch(() => null),
-      getDocsWithOrderFallback(
-        query(
-          collection(db, COLLECTION_NAMES.marketplaceListings),
-          orderBy('createdAt', 'desc'),
-          limit(300)
-        ),
-        query(collection(db, COLLECTION_NAMES.marketplaceListings), limit(300))
-      ),
-      getDocsWithOrderFallback(oppsOrderedQuery, oppsFallbackQuery),
-      getDocsWithOrderFallback(eventsOrderedQuery, eventsFallbackQuery),
-      getDocsWithOrderFallback(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousReports),
-          orderBy('createdAt', 'desc'),
-          limit(250)
-        ),
-        query(collection(db, COLLECTION_NAMES.anonymousReports), limit(250))
-      ),
+      fetchCollectionDocsPaginated<MarketplaceListing>({
+        collectionName: COLLECTION_NAMES.marketplaceListings,
+        batchSize: 300,
+        maxDocs: 800,
+      }),
+      fetchCollectionDocsPaginated<Opportunity>({
+        collectionName: COLLECTION_NAMES.opportunities,
+        filter: isFullAdmin
+          ? null
+          : { field: 'status', op: 'in', value: ['active', 'expired'] },
+        batchSize: 250,
+        maxDocs: 600,
+      }),
+      fetchCollectionDocsPaginated<CampusEvent>({
+        collectionName: COLLECTION_NAMES.events,
+        filter: isFullAdmin
+          ? null
+          : { field: 'published', op: '==', value: true },
+        batchSize: 250,
+        maxDocs: 600,
+      }),
+      fetchCollectionDocsPaginated<AnonymousReport>({
+        collectionName: COLLECTION_NAMES.anonymousReports,
+        batchSize: 250,
+        maxDocs: 600,
+      }),
       isFullAdmin ? fetchBadgeAuditLogs(15).catch(() => []) : Promise.resolve([]),
       isFullAdmin ? fetchAdminAuditLogs(15).catch(() => []) : Promise.resolve([]),
       canReadAnonAudits ? fetchAnonymousAuditLogs(10).catch(() => []) : Promise.resolve([]),
     ]);
 
     // Always exclude hidden project-owner accounts from public-facing member metrics
-    const visibleProfiles = usersSnap.docs
-      .map((item) => item.data() as PublicUserProfile)
-      .filter((profile) => !profile.isHiddenFromDirectory);
-
-    const listings = listingsSnap.docs.map(
-      (item) => item.data() as MarketplaceListing
+    const visibleProfiles = sortByCreatedAtDesc(
+      usersResult.items.filter((profile) => !profile.isHiddenFromDirectory)
     );
-    const opportunities = oppsSnap.docs.map((item) => item.data() as Opportunity);
-    const events = eventsSnap.docs.map((item) => item.data() as CampusEvent);
-    const reports = reportsSnap.docs.map((item) => item.data() as AnonymousReport);
+
+    const listings = sortByCreatedAtDesc(listingsResult.items);
+    const opportunities = sortByCreatedAtDesc(oppsResult.items);
+    const events = sortEventsChronologicalClient(eventsResult.items);
+    const reports = sortByCreatedAtDesc(reportsResult.items);
 
     const ordinaryPostsCount =
       postsCountServer ?? (postsSnapFallback?.size ?? 0);
@@ -605,17 +546,12 @@ export async function fetchAdminMarketplaceDirectory(): Promise<
   AdminMarketplaceItem[]
 > {
   try {
-    const snap = await getDocsWithOrderFallback(
-      query(
-        collection(db, COLLECTION_NAMES.marketplaceListings),
-        orderBy('createdAt', 'desc'),
-        limit(150)
-      ),
-      query(collection(db, COLLECTION_NAMES.marketplaceListings), limit(150))
-    );
-    const listings = sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as MarketplaceListing)
-    );
+    const res = await fetchCollectionDocsPaginated<MarketplaceListing>({
+      collectionName: COLLECTION_NAMES.marketplaceListings,
+      batchSize: 300,
+      maxDocs: 600,
+    });
+    const listings = sortByCreatedAtDesc(res.items);
     const sellersMap = await fetchPublicProfileMapByUids(
       listings.map((item) => item.ownerUID)
     );
@@ -784,20 +720,24 @@ export async function adminDeleteMarketplaceListingWithAudit(input: {
   const mediaSnap = await getDocs(
     query(
       collection(db, COLLECTION_NAMES.mediaImages),
-      where('targetCollection', '==', 'marketplaceListings'),
       where('targetId', '==', input.listing.id),
-      limit(10)
+      limit(25)
     )
   ).catch(() => null);
+  const matchingMediaDocs = mediaSnap
+    ? mediaSnap.docs.filter(
+        (d) =>
+          (d.data() as { targetCollection?: string }).targetCollection ===
+          'marketplaceListings'
+      )
+    : [];
 
   try {
     await commitFreshWriteBatchWithPermissionRetry(
       () => writeBatch(db),
       (batch) => {
-        if (mediaSnap) {
-          for (const imgDoc of mediaSnap.docs) {
-            batch.delete(imgDoc.ref);
-          }
+        for (const imgDoc of matchingMediaDocs) {
+          batch.delete(imgDoc.ref);
         }
         batch.delete(doc(db, COLLECTION_NAMES.marketplaceListings, input.listing.id));
         attachAdminAuditLogToBatch(batch, {
@@ -815,10 +755,8 @@ export async function adminDeleteMarketplaceListingWithAudit(input: {
         refreshToken: () => refreshAuthSessionToken(input.actorUid),
       }
     );
-    if (mediaSnap) {
-      for (const imgDoc of mediaSnap.docs) {
-        evictMediaImageCache(imgDoc.id);
-      }
+    for (const imgDoc of matchingMediaDocs) {
+      evictMediaImageCache(imgDoc.id);
     }
     notifyMarketplaceListingDeleted(input.listing.id);
   } catch (error) {
@@ -850,80 +788,45 @@ export async function fetchAdminCommunityContentBundle(): Promise<{
 }> {
   try {
     const [
-      postsSnap,
-      anonPostsSnap,
-      postCommentsSnap,
-      anonCommentsSnap,
-      anonReportsSnap,
+      postsPool,
+      anonPostsPool,
+      postCommentsPool,
+      anonCommentsPool,
+      anonReportsPool,
     ] = await Promise.all([
-      getDocsWithOrderFallback(
-        query(
-          collection(db, COLLECTION_NAMES.posts),
-          where('status', '==', 'published'),
-          orderBy('createdAt', 'desc'),
-          limit(80)
-        ),
-        query(
-          collection(db, COLLECTION_NAMES.posts),
-          where('status', '==', 'published'),
-          limit(80)
-        )
-      ),
-      getDocsWithOrderFallback(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousPosts),
-          where('status', '==', 'published'),
-          orderBy('createdAt', 'desc'),
-          limit(80)
-        ),
-        query(
-          collection(db, COLLECTION_NAMES.anonymousPosts),
-          where('status', '==', 'published'),
-          limit(80)
-        )
-      ),
-      getDocsWithOrderFallback(
-        query(
-          collection(db, COLLECTION_NAMES.postComments),
-          where('status', '==', 'published'),
-          orderBy('createdAt', 'desc'),
-          limit(100)
-        ),
-        query(
-          collection(db, COLLECTION_NAMES.postComments),
-          where('status', '==', 'published'),
-          limit(100)
-        )
-      ),
-      getDocsWithOrderFallback(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousComments),
-          where('status', '==', 'published'),
-          orderBy('createdAt', 'desc'),
-          limit(100)
-        ),
-        query(
-          collection(db, COLLECTION_NAMES.anonymousComments),
-          where('status', '==', 'published'),
-          limit(100)
-        )
-      ),
-      getDocsWithOrderFallback(
-        query(
-          collection(db, COLLECTION_NAMES.anonymousReports),
-          orderBy('createdAt', 'desc'),
-          limit(250)
-        ),
-        query(collection(db, COLLECTION_NAMES.anonymousReports), limit(250))
-      ),
+      fetchCollectionDocsPaginated<CommunityPost>({
+        collectionName: COLLECTION_NAMES.posts,
+        filter: { field: 'status', op: '==', value: 'published' },
+        batchSize: 300,
+        maxDocs: 900,
+      }),
+      fetchCollectionDocsPaginated<AnonymousPost>({
+        collectionName: COLLECTION_NAMES.anonymousPosts,
+        filter: { field: 'status', op: '==', value: 'published' },
+        batchSize: 300,
+        maxDocs: 900,
+      }),
+      fetchCollectionDocsPaginated<PostComment>({
+        collectionName: COLLECTION_NAMES.postComments,
+        filter: { field: 'status', op: '==', value: 'published' },
+        batchSize: 300,
+        maxDocs: 900,
+      }),
+      fetchCollectionDocsPaginated<AnonymousComment>({
+        collectionName: COLLECTION_NAMES.anonymousComments,
+        filter: { field: 'status', op: '==', value: 'published' },
+        batchSize: 300,
+        maxDocs: 900,
+      }),
+      fetchCollectionDocsPaginated<AnonymousReport>({
+        collectionName: COLLECTION_NAMES.anonymousReports,
+        batchSize: 250,
+        maxDocs: 600,
+      }),
     ]);
 
-    const rawPosts = sortByCreatedAtDesc(
-      postsSnap.docs.map((item) => item.data() as CommunityPost)
-    );
-    const rawComments = sortByCreatedAtDesc(
-      postCommentsSnap.docs.map((item) => item.data() as PostComment)
-    );
+    const rawPosts = sortByCreatedAtDesc(postsPool.items).slice(0, 120);
+    const rawComments = sortByCreatedAtDesc(postCommentsPool.items).slice(0, 150);
 
     const profileMap = await fetchPublicProfileMapByUids([
       ...rawPosts.map((p) => p.ownerUID),
@@ -935,27 +838,21 @@ export async function fetchAdminCommunityContentBundle(): Promise<{
         post,
         author: profileMap.get(post.ownerUID) ?? null,
       })),
-      anonymousPosts: sortByCreatedAtDesc(
-        anonPostsSnap.docs.map((item) => item.data() as AnonymousPost)
-      ),
+      anonymousPosts: sortByCreatedAtDesc(anonPostsPool.items).slice(0, 120),
       ordinaryComments: rawComments.map((comment) => ({
         kind: 'posts' as const,
         comment,
         author: profileMap.get(comment.ownerUID) ?? null,
       })),
       // Strictly NO author lookup on anonymous comments!
-      anonymousComments: sortByCreatedAtDesc(
-        anonCommentsSnap.docs.map((item) => item.data() as AnonymousComment)
-      ).map((comment) => ({
-        kind: 'anonymousPosts' as const,
-        comment,
-        author: null,
-      })),
-      anonymousReports: anonReportsSnap
-        ? sortByCreatedAtDesc(
-            anonReportsSnap.docs.map((item) => item.data() as AnonymousReport)
-          )
-        : [],
+      anonymousComments: sortByCreatedAtDesc(anonCommentsPool.items)
+        .slice(0, 150)
+        .map((comment) => ({
+          kind: 'anonymousPosts' as const,
+          comment,
+          author: null,
+        })),
+      anonymousReports: sortByCreatedAtDesc(anonReportsPool.items),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.posts);
@@ -1023,18 +920,19 @@ export async function resolveAnonymousReportWithAudit(input: {
       if (commentToDelete) {
         let threadComments: AnonymousComment[] = [commentToDelete];
         if (isValidFirestoreId(commentToDelete.postId)) {
-          const threadSnap = await getDocs(
-            query(
-              collection(db, COLLECTION_NAMES.anonymousComments),
-              where('postId', '==', commentToDelete.postId),
-              where('status', '==', 'published'),
-              limit(200)
-            )
-          ).catch(() => null);
-          if (threadSnap && !threadSnap.empty) {
-            threadComments = threadSnap.docs.map(
-              (item) => item.data() as AnonymousComment
-            );
+          const threadPool = await fetchCollectionDocsPaginated<AnonymousComment>({
+            collectionName: COLLECTION_NAMES.anonymousComments,
+            filter: { field: 'status', op: '==', value: 'published' },
+            batchSize: 400,
+            maxDocs: 2400,
+          }).catch(() => null);
+          const matchedThread = threadPool
+            ? threadPool.items.filter(
+                (item) => item.postId === commentToDelete.postId
+              )
+            : [];
+          if (matchedThread.length > 0) {
+            threadComments = matchedThread;
           } else if (input.allAnonymousComments?.length) {
             threadComments = [...input.allAnonymousComments];
           }
@@ -1341,17 +1239,12 @@ export async function adminTogglePostFlagsWithAudit(input: {
 
 export async function fetchAllOpportunities(): Promise<Opportunity[]> {
   try {
-    const snap = await getDocsWithOrderFallback(
-      query(
-        collection(db, COLLECTION_NAMES.opportunities),
-        orderBy('createdAt', 'desc'),
-        limit(150)
-      ),
-      query(collection(db, COLLECTION_NAMES.opportunities), limit(150))
-    );
-    return sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as Opportunity)
-    );
+    const res = await fetchCollectionDocsPaginated<Opportunity>({
+      collectionName: COLLECTION_NAMES.opportunities,
+      batchSize: 250,
+      maxDocs: 600,
+    });
+    return sortByCreatedAtDesc(res.items);
   } catch (error) {
     handleFirestoreError(
       error,
@@ -1363,22 +1256,13 @@ export async function fetchAllOpportunities(): Promise<Opportunity[]> {
 
 export async function fetchPublishedOpportunities(): Promise<Opportunity[]> {
   try {
-    const snap = await getDocsWithOrderFallback(
-      query(
-        collection(db, COLLECTION_NAMES.opportunities),
-        where('status', 'in', ['active', 'expired']),
-        orderBy('createdAt', 'desc'),
-        limit(150)
-      ),
-      query(
-        collection(db, COLLECTION_NAMES.opportunities),
-        where('status', 'in', ['active', 'expired']),
-        limit(150)
-      )
-    );
-    return sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as Opportunity)
-    );
+    const res = await fetchCollectionDocsPaginated<Opportunity>({
+      collectionName: COLLECTION_NAMES.opportunities,
+      filter: { field: 'status', op: 'in', value: ['active', 'expired'] },
+      batchSize: 250,
+      maxDocs: 600,
+    });
+    return sortByCreatedAtDesc(res.items);
   } catch (error) {
     handleFirestoreError(
       error,
@@ -1969,21 +1853,12 @@ export async function deleteOpportunityRecord(input: {
 
 export async function fetchAllCampusEvents(): Promise<CampusEvent[]> {
   try {
-    const snap = await getDocsWithOrderFallback(
-      query(
-        collection(db, COLLECTION_NAMES.events),
-        orderBy('eventDate', 'asc'),
-        limit(120)
-      ),
-      query(collection(db, COLLECTION_NAMES.events), limit(120))
-    );
-    return snap.docs
-      .map((item) => item.data() as CampusEvent)
-      .sort((a, b) => {
-        const aMs = extractTimestampMs(a.eventDate) ?? 0;
-        const bMs = extractTimestampMs(b.eventDate) ?? 0;
-        return aMs - bMs;
-      });
+    const res = await fetchCollectionDocsPaginated<CampusEvent>({
+      collectionName: COLLECTION_NAMES.events,
+      batchSize: 200,
+      maxDocs: 600,
+    });
+    return sortEventsChronologicalClient(res.items);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.events);
   }
@@ -2643,24 +2518,31 @@ export async function deleteCampusEventRecord(input: {
   }
 
   // Gather associated comments, reactions, mediaImages, and actor bookmarks for cascading cleanup
-  const [commentsSnap, reactionsSnap] = await Promise.all([
-    getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.postComments),
-        where('postId', '==', input.event.id),
-        where('status', '==', 'published'),
-        limit(250)
-      )
-    ),
-    getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.postReactions),
-        where('targetCollection', '==', 'events'),
-        where('targetId', '==', input.event.id),
-        limit(250)
-      )
-    ),
+  const [commentsPool, reactionsPool] = await Promise.all([
+    fetchCollectionDocsPaginated<PostComment>({
+      collectionName: COLLECTION_NAMES.postComments,
+      filter: { field: 'status', op: '==', value: 'published' },
+      batchSize: 400,
+      maxDocs: 2400,
+    }),
+    fetchCollectionDocsPaginated<Record<string, unknown>>({
+      collectionName: COLLECTION_NAMES.postReactions,
+      filter: { field: 'targetCollection', op: '==', value: 'events' },
+      batchSize: 400,
+      maxDocs: 2400,
+    }),
   ]);
+
+  const matchingCommentDocs = commentsPool.docs.filter((d) => {
+    const data = d.data() as PostComment;
+    return (
+      data.postId === input.event.id &&
+      (!data.targetCollection || data.targetCollection === 'events')
+    );
+  });
+  const matchingReactionDocs = reactionsPool.docs.filter(
+    (d) => (d.data() as { targetId?: string }).targetId === input.event.id
+  );
 
   const mediaIds = (input.event.mediaItems ?? [])
     .map((m) => m.imageId)
@@ -2669,8 +2551,8 @@ export async function deleteCampusEventRecord(input: {
   const deleteRefs = [
     doc(db, COLLECTION_NAMES.events, input.event.id),
     ...mediaIds.map((id) => doc(db, COLLECTION_NAMES.mediaImages, id)),
-    ...commentsSnap.docs.map((d) => d.ref),
-    ...reactionsSnap.docs.map((d) => d.ref),
+    ...matchingCommentDocs.map((d) => d.ref),
+    ...matchingReactionDocs.map((d) => d.ref),
   ];
 
   // Commit deletions cleanly in chunks under the 500-op Firestore limit
@@ -3071,17 +2953,12 @@ export async function deleteTrustedContactWithAudit(input: {
 
 export async function fetchAdminAuditLogs(maxItems = 80): Promise<AdminAuditLog[]> {
   try {
-    const snap = await getDocsWithOrderFallback(
-      query(
-        collection(db, COLLECTION_NAMES.adminAuditLogs),
-        orderBy('createdAt', 'desc'),
-        limit(maxItems)
-      ),
-      query(collection(db, COLLECTION_NAMES.adminAuditLogs), limit(maxItems))
-    );
-    return sortByCreatedAtDesc(
-      snap.docs.map((item) => item.data() as AdminAuditLog)
-    );
+    const res = await fetchCollectionDocsPaginated<AdminAuditLog>({
+      collectionName: COLLECTION_NAMES.adminAuditLogs,
+      batchSize: 200,
+      maxDocs: Math.max(300, maxItems * 3),
+    });
+    return sortByCreatedAtDesc(res.items).slice(0, maxItems);
   } catch (error) {
     handleFirestoreError(
       error,

@@ -9,9 +9,8 @@ import {
 import type { User } from 'firebase/auth';
 import {
   doc,
+  enableNetwork,
   onSnapshot,
-  type DocumentData,
-  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   auth,
@@ -52,6 +51,7 @@ import {
   unfollowMemberByUsername,
   updateNotificationPreferences,
   updatePrivateUserInterests,
+  type NotificationPageCursor,
   type UnreadNotificationSummaryItem,
 } from '../services/firestoreFoundation';
 import { syncOwnAnonymousLikesReceivedCount } from '../services/socialPosts';
@@ -148,7 +148,7 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
 
   const uidToUsernameCacheRef = useRef<Map<string, string>>(new Map());
   const oldestNotificationCursorRef =
-    useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+    useRef<NotificationPageCursor | null>(null);
   const hasLoadedOlderNotificationsRef = useRef(false);
   const syncedBackgroundUidRef = useRef<string | null>(null);
   const seenLiveNotifIdsRef = useRef<Set<string>>(new Set());
@@ -241,16 +241,46 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
     const handleOffline = () => {
       applyConnectionResult(false);
     };
-    const handleVisibilityChange = () => {
+    let lastHiddenAtMs = 0;
+    const triggerResumeRecovery = (forceReconnect = false) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      const backgroundedDurationMs =
+        lastHiddenAtMs > 0 ? Date.now() - lastHiddenAtMs : 0;
       if (
-        document.visibilityState === 'visible' &&
-        connectedState === false &&
-        typeof navigator !== 'undefined' &&
-        navigator.onLine !== false
+        forceReconnect ||
+        connectedState === false ||
+        backgroundedDurationMs >= 15_000
       ) {
         void reconnectFirestoreNetwork().then((result) => {
           applyConnectionResult(result.connected);
         });
+      } else {
+        void enableNetwork(db).catch(() => undefined);
+      }
+      const currentUid = auth.currentUser?.uid;
+      if (
+        currentUid &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        void verifyStoredPushSubscriptionForUser(currentUid);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAtMs = Date.now();
+        return;
+      }
+      if (document.visibilityState === 'visible') {
+        triggerResumeRecovery(false);
+      }
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || connectedState === false) {
+        triggerResumeRecovery(true);
       }
     };
 
@@ -322,6 +352,7 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
 
     const prevUidRef = { current: null as string | null };
     const unsubscribeAuth = subscribeToAuthChanges((nextUser) => {
@@ -397,6 +428,7 @@ export function FirebaseProvider({ children }: FirebaseProviderProps) {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
     };
   }, []);
 

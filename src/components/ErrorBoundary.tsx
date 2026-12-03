@@ -1,4 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import {
+  attemptSafeChunkReload,
+  isChunkLoadError,
+} from '../services/pwaRegistration';
 import { formatFirestoreOrAppError } from '../utils/authValidation';
 
 interface ErrorBoundaryProps {
@@ -32,6 +36,9 @@ export class ErrorBoundary extends Component<
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
     console.error('Unhandled boundary error:', error, errorInfo);
+    if (isChunkLoadError(error)) {
+      attemptSafeChunkReload();
+    }
   }
 
   private handleReset = (): void => {

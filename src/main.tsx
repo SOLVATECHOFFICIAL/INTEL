@@ -5,7 +5,10 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { getCanonicalProductionOrigin } from './config/site';
 import { FirebaseProvider } from './context/FirebaseProvider.tsx';
 import { ThemeProvider } from './context/ThemeContext.tsx';
-import { registerPwaServiceWorker } from './services/pwaRegistration.ts';
+import {
+  attemptSafeChunkReload,
+  registerPwaServiceWorker,
+} from './services/pwaRegistration.ts';
 import { destinationFromParsedLocation } from './utils/navigationHistory';
 import { applyDocumentSeoMetadata, resolvePageSeoMetadata } from './utils/seo';
 import { parseLocationSearch } from './utils/urlRouting';
@@ -18,6 +21,10 @@ if (typeof window !== 'undefined') {
   applyDocumentSeoMetadata(
     resolvePageSeoMetadata(initialDest, getCanonicalProductionOrigin())
   );
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    attemptSafeChunkReload();
+  });
 }
 
 registerPwaServiceWorker();

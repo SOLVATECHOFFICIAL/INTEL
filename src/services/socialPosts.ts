@@ -6,12 +6,10 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
   setDoc,
-  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -131,6 +129,15 @@ import {
 } from './cacheInvalidation';
 import { subtractPostLikesSafe } from '../utils/cacheSync';
 import { triggerBestEffortPushBroadcast } from './webPush';
+import {
+  fetchCollectionDocsPaginated,
+  fetchPublishedCommentsPool,
+  invalidateNoIndexCollectionCache,
+} from './firestoreNoIndex';
+import {
+  filterAndSortCommentsForTarget,
+  sliceWithOffsetCursor,
+} from '../utils/noIndexSortFilter';
 
 export interface ComposerImageAttachment {
   clientId: string;
@@ -1039,47 +1046,62 @@ export async function deletePostCascading(input: {
       ? COLLECTION_NAMES.postComments
       : COLLECTION_NAMES.anonymousComments;
 
-  const commentFetchLimit = input.kind === 'anonymousPosts' ? 150 : 200;
-
-  const [commentsSnap, reactionsSnap, mediaQuerySnap, savedActorSnap] =
+  const [commentsRes, reactionsRes, mediaQuerySnap, savedActorSnap] =
     await Promise.all([
-      getDocs(
-        query(
-          collection(db, commentCollection),
-          where('postId', '==', postId),
-          where('status', '==', 'published'),
-          limit(commentFetchLimit)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.postReactions),
-          where('targetCollection', '==', input.kind),
-          where('targetId', '==', postId),
-          limit(300)
-        )
-      ).catch(() => null),
+      fetchCollectionDocsPaginated<PostComment | AnonymousComment>({
+        collectionName: commentCollection,
+        filter: { field: 'status', op: '==', value: 'published' },
+        maxDocs: 2400,
+      }),
+      input.kind === 'posts'
+        ? fetchCollectionDocsPaginated<PostReaction>({
+            collectionName: COLLECTION_NAMES.postReactions,
+            filter: { field: 'targetCollection', op: '==', value: 'posts' },
+            maxDocs: 2400,
+          }).catch(() => null)
+        : fetchCollectionDocsPaginated<PostReaction>({
+            collectionName: COLLECTION_NAMES.postReactions,
+            filter: { field: 'ownerUID', op: '==', value: input.actorUid },
+            maxDocs: 1200,
+          }).catch(() => null),
       getDocs(
         query(
           collection(db, COLLECTION_NAMES.mediaImages),
-          where('targetCollection', '==', input.kind),
           where('targetId', '==', postId),
-          limit(20)
+          limit(50)
         )
       ),
-      getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.savedPosts),
-          where('ownerUID', '==', input.actorUid),
-          where('targetId', '==', postId),
-          limit(10)
+      getDoc(
+        doc(
+          db,
+          COLLECTION_NAMES.savedPosts,
+          `${input.actorUid}_${input.kind}_${postId}`
         )
       ).catch(() => null),
     ]);
 
+  const matchingCommentDocs = commentsRes.docs.filter((d) => {
+    const data = d.data() as Partial<PostComment>;
+    if (data.postId !== postId) return false;
+    if (input.kind === 'posts') {
+      return !data.targetCollection || data.targetCollection === 'posts';
+    }
+    return true;
+  });
+
+  const matchingReactionDocs = (reactionsRes?.docs ?? []).filter((d) => {
+    const data = d.data() as PostReaction;
+    return data.targetCollection === input.kind && data.targetId === postId;
+  });
+
   const mediaIdsFromPost = (input.post.mediaItems ?? []).map((m) => m.imageId);
   const existingMediaIds = new Set<string>(
-    mediaQuerySnap.docs.map((item) => item.id)
+    mediaQuerySnap.docs
+      .filter((item) => {
+        const tc = (item.data() as { targetCollection?: string }).targetCollection;
+        return !tc || tc === input.kind;
+      })
+      .map((item) => item.id)
   );
   const extraExisting = await resolveExistingImageIds(
     mediaIdsFromPost.filter((id) => !existingMediaIds.has(id))
@@ -1108,7 +1130,7 @@ export async function deletePostCascading(input: {
           postId
         )
       ).catch(() => null),
-      reactionsSnap === null
+      matchingReactionDocs.length === 0
         ? getDoc(
             doc(
               db,
@@ -1128,7 +1150,7 @@ export async function deletePostCascading(input: {
   // Chunk 0 keeps the post, identity mappings, history, media, saved bookmarks, and comments atomic
   // so exists()/!existsAfter() security rule checks evaluate cleanly inside a <= 380-write batch.
   const primaryRefs: Array<ReturnType<typeof doc>> = [];
-  for (const commentDoc of commentsSnap.docs) {
+  for (const commentDoc of matchingCommentDocs) {
     primaryRefs.push(commentDoc.ref);
     if (input.kind === 'anonymousPosts') {
       primaryRefs.push(
@@ -1136,12 +1158,8 @@ export async function deletePostCascading(input: {
       );
     }
   }
-  if (savedActorSnap) {
-    for (const savedDoc of savedActorSnap.docs) {
-      if ((savedDoc.data() as SavedPost).targetCollection === input.kind) {
-        primaryRefs.push(savedDoc.ref);
-      }
-    }
+  if (savedActorSnap?.exists()) {
+    primaryRefs.push(savedActorSnap.ref);
   }
   for (const mediaId of existingMediaIds) {
     primaryRefs.push(doc(db, COLLECTION_NAMES.mediaImages, mediaId));
@@ -1162,11 +1180,12 @@ export async function deletePostCascading(input: {
   }
   primaryRefs.push(doc(db, collectionName, postId));
 
-  const reactionRefs: Array<ReturnType<typeof doc>> = reactionsSnap
-    ? reactionsSnap.docs.map((reactionDoc) => reactionDoc.ref)
-    : actorOwnAnonReactionRef
-      ? [actorOwnAnonReactionRef]
-      : [];
+  const reactionRefs: Array<ReturnType<typeof doc>> =
+    matchingReactionDocs.length > 0
+      ? matchingReactionDocs.map((reactionDoc) => reactionDoc.ref)
+      : actorOwnAnonReactionRef
+        ? [actorOwnAnonReactionRef]
+        : [];
 
   const CHUNK_SIZE = 380;
   const remainingPrimaryCapacity = Math.max(0, CHUNK_SIZE - primaryRefs.length);
@@ -1637,17 +1656,8 @@ export async function toggleSavedPost(input: {
 
   let shouldUnsave = input.currentlySaved;
   if (shouldUnsave === undefined) {
-    const existingSnap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.savedPosts),
-        where('ownerUID', '==', input.actorUid),
-        where('targetId', '==', input.targetId),
-        limit(10)
-      )
-    );
-    shouldUnsave = existingSnap.docs.some(
-      (d) => (d.data() as SavedPost).targetCollection === input.targetCollection
-    );
+    const existingDocSnap = await getDoc(savedRef);
+    shouldUnsave = existingDocSnap.exists();
   }
 
   try {
@@ -1943,93 +1953,28 @@ export async function fetchCommentsPageForPost(
     kind === 'posts'
       ? COLLECTION_NAMES.postComments
       : COLLECTION_NAMES.anonymousComments;
+  const offset =
+    options.cursor?.mode === 'offset' ? Math.max(0, options.cursor.offset) : 0;
 
   try {
-    if (options.cursor?.mode === 'offset') {
-      const snap = await getDocs(
-        query(
-          collection(db, commentCollection),
-          where('postId', '==', postId),
-          where('status', '==', 'published'),
-          limit(150)
-        )
-      );
-      const sorted = snap.docs
-        .map((item) => item.data() as PostComment | AnonymousComment)
-        .sort((a, b) => {
-          const aMs = extractTimestampMs(a.createdAt) ?? 0;
-          const bMs = extractTimestampMs(b.createdAt) ?? 0;
-          return aMs - bMs;
-        });
-      const slice = sorted.slice(
-        options.cursor.offset,
-        options.cursor.offset + pageSize
-      );
-      const hasMore = options.cursor.offset + slice.length < sorted.length;
-      const items = await hydrateCommentAuthors(kind, slice);
-      return {
-        items,
-        nextCursor: hasMore
-          ? { mode: 'offset', offset: options.cursor.offset + slice.length }
+    const pool = await fetchPublishedCommentsPool(commentCollection);
+    const matching = filterAndSortCommentsForTarget<
+      PostComment | AnonymousComment
+    >({
+      comments: pool.items as unknown as Array<PostComment | AnonymousComment>,
+      postId,
+      targetCollection: kind,
+    });
+    const page = sliceWithOffsetCursor(matching, pageSize, offset);
+    const items = await hydrateCommentAuthors(kind, page.items);
+    return {
+      items,
+      nextCursor:
+        page.nextOffset !== null
+          ? { mode: 'offset', offset: page.nextOffset }
           : null,
-        hasMore,
-      };
-    }
-
-    const cursorSnap =
-      options.cursor?.mode === 'firestore' ? options.cursor.docSnap : null;
-    try {
-      const snap = await getDocs(
-        query(
-          collection(db, commentCollection),
-          where('postId', '==', postId),
-          where('status', '==', 'published'),
-          orderBy('createdAt', 'asc'),
-          ...(cursorSnap ? [startAfter(cursorSnap)] : []),
-          limit(pageSize + 1)
-        )
-      );
-      const hasMore = snap.docs.length > pageSize;
-      const pageDocs = snap.docs.slice(0, pageSize);
-      const rawComments = pageDocs.map(
-        (item) => item.data() as PostComment | AnonymousComment
-      );
-      const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
-      const items = await hydrateCommentAuthors(kind, rawComments);
-      return {
-        items,
-        nextCursor:
-          hasMore && lastDoc ? { mode: 'firestore', docSnap: lastDoc } : null,
-        hasMore,
-      };
-    } catch (innerError) {
-      if (!isFirebaseErrorCode(innerError, 'failed-precondition')) {
-        throw innerError;
-      }
-      const fallbackSnap = await getDocs(
-        query(
-          collection(db, commentCollection),
-          where('postId', '==', postId),
-          where('status', '==', 'published'),
-          limit(150)
-        )
-      );
-      const sorted = fallbackSnap.docs
-        .map((item) => item.data() as PostComment | AnonymousComment)
-        .sort((a, b) => {
-          const aMs = extractTimestampMs(a.createdAt) ?? 0;
-          const bMs = extractTimestampMs(b.createdAt) ?? 0;
-          return aMs - bMs;
-        });
-      const slice = sorted.slice(0, pageSize);
-      const hasMore = slice.length < sorted.length;
-      const items = await hydrateCommentAuthors(kind, slice);
-      return {
-        items,
-        nextCursor: hasMore ? { mode: 'offset', offset: slice.length } : null,
-        hasMore,
-      };
-    }
+      hasMore: page.hasMore,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, commentCollection);
   }
@@ -2293,6 +2238,7 @@ export async function addPostComment(input: {
       }).catch(() => undefined);
     }
 
+    invalidateNoIndexCollectionCache(commentCollection);
     notifyPostCommentMutated(
       input.kind === 'posts' ? 'ordinary' : 'anonymous',
       input.postId,
@@ -2347,6 +2293,7 @@ export async function editPostComment(input: {
     path,
     auth.currentUser?.uid
   );
+  invalidateNoIndexCollectionCache(commentCollection);
 }
 
 export async function deletePostComment(input: {
@@ -2411,6 +2358,7 @@ export async function deletePostComment(input: {
       }
     }
 
+    invalidateNoIndexCollectionCache(commentCollection);
     notifyPostCommentMutated(
       input.kind === 'posts' ? 'ordinary' : 'anonymous',
       input.postId,
@@ -2551,21 +2499,12 @@ export async function fetchCommentsForMarketplaceListing(
 ): Promise<CommentWithAuthor[]> {
   if (!isValidFirestoreId(listingId)) return [];
   try {
-    const q = query(
-      collection(db, COLLECTION_NAMES.postComments),
-      where('postId', '==', listingId),
-      where('status', '==', 'published'),
-      limit(150)
-    );
-    const snap = await getDocs(q);
-    const items = snap.docs
-      .map((item) => item.data() as PostComment)
-      .filter((c) => c.targetCollection === 'marketplaceListings')
-      .sort((a, b) => {
-        const aMs = extractTimestampMs(a.createdAt) ?? 0;
-        const bMs = extractTimestampMs(b.createdAt) ?? 0;
-        return aMs - bMs;
-      });
+    const pool = await fetchPublishedCommentsPool(COLLECTION_NAMES.postComments);
+    const items = filterAndSortCommentsForTarget<PostComment>({
+      comments: pool.items as unknown as PostComment[],
+      postId: listingId,
+      targetCollection: 'marketplaceListings',
+    });
     return await hydrateCommentAuthors('posts', items);
   } catch (error) {
     handleFirestoreError(
@@ -2760,6 +2699,7 @@ export async function addMarketplaceListingComment(input: {
       targetImageId: listingImageId,
     });
 
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
     notifyMarketplaceListingCommentMutated(input.listingId, nextCount);
 
     const nowMs = Date.now();
@@ -2811,6 +2751,7 @@ export async function editMarketplaceListingComment(input: {
         updatedAt: serverTimestamp(),
       })
     );
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
   } catch (error) {
     if (!isFirestoreSdkError(error)) {
       throw error;
@@ -2860,6 +2801,7 @@ export async function deleteMarketplaceListingComment(input: {
         return computedNextCount;
       })
     );
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
     notifyMarketplaceListingCommentMutated(input.listingId, nextCount);
     return nextCount;
   } catch (error) {

@@ -1,21 +1,12 @@
 import {
-  collection,
   deleteField,
   doc,
   getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
   runTransaction,
   serverTimestamp,
-  startAfter,
   updateDoc,
-  where,
   writeBatch,
-  type DocumentData,
   type FieldValue,
-  type QueryDocumentSnapshot,
   type WriteBatch,
 } from 'firebase/firestore';
 import {
@@ -48,7 +39,6 @@ import {
   isFirebaseErrorCode,
   isUndergroundSupremeAdminUser,
 } from '../utils/authValidation';
-import { extractTimestampMs } from '../utils/contextualSearch';
 import {
   commitFreshWriteBatchWithPermissionRetry,
   computeNextReactionTransactionState,
@@ -101,11 +91,27 @@ import type { OfficialPollDraftInput } from '../utils/polls';
 import type { CampusPoll } from '../types/database';
 import type { CommentWithAuthor, ComposerImageAttachment } from './socialPosts';
 import { triggerBestEffortPushBroadcast } from './webPush';
+import {
+  fetchCollectionDocsPaginated,
+  fetchPublishedCollectionCached,
+  fetchPublishedCommentsPool,
+  invalidateNoIndexCollectionCache,
+} from './firestoreNoIndex';
+import {
+  filterAndSortCommentsForTarget,
+  sliceWithOffsetCursor,
+  sortAdminUpdatesClient,
+} from '../utils/noIndexSortFilter';
+
+export interface OfficialUpdatesCursor {
+  mode: 'offset';
+  offset: number;
+}
 
 export interface OfficialUpdatesPageResult {
   items: AdminUpdate[];
   authorMap: Map<string, PublicProfileProjection>;
-  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  nextCursor: OfficialUpdatesCursor | null;
   hasMore: boolean;
 }
 
@@ -148,17 +154,6 @@ function attachUpdateAuditLogToBatch(
   }
 
   batch.set(doc(db, COLLECTION_NAMES.adminAuditLogs, logId), payload);
-}
-
-function sortUpdatesPinnedThenNewest(items: AdminUpdate[]): AdminUpdate[] {
-  return [...items].sort((a, b) => {
-    if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
-      return a.isPinned ? -1 : 1;
-    }
-    const aMs = extractTimestampMs(a.createdAt) ?? 0;
-    const bMs = extractTimestampMs(b.createdAt) ?? 0;
-    return bMs - aMs;
-  });
 }
 
 function buildOrderedMediaItems(
@@ -215,46 +210,23 @@ async function resolveExistingImageIds(imageIds: string[]): Promise<string[]> {
 export async function fetchOfficialUpdatesPage(
   options: {
     pageSize?: number;
-    cursor?: QueryDocumentSnapshot<DocumentData> | null;
+    cursor?: OfficialUpdatesCursor | null;
   } = {}
 ): Promise<OfficialUpdatesPageResult> {
   const pageSize = Math.max(1, Math.min(40, options.pageSize ?? 18));
 
   try {
-    let pageDocs: QueryDocumentSnapshot<DocumentData>[] = [];
-    let hasMore = false;
-
-    try {
-      const q = query(
-        collection(db, COLLECTION_NAMES.updates),
-        where('status', '==', 'published'),
-        orderBy('createdAt', 'desc'),
-        ...(options.cursor ? [startAfter(options.cursor)] : []),
-        limit(pageSize + 1)
-      );
-      const snap = await getDocs(q);
-      hasMore = snap.docs.length > pageSize;
-      pageDocs = snap.docs.slice(0, pageSize);
-    } catch (innerError) {
-      if (!isFirebaseErrorCode(innerError, 'failed-precondition')) {
-        throw innerError;
-      }
-      const fallbackSnap = await getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.updates),
-          where('status', '==', 'published'),
-          limit(100)
-        )
-      );
-      pageDocs = fallbackSnap.docs;
-      hasMore = false;
-    }
-
-    const rawItems = pageDocs
-      .map((d) => d.data() as AdminUpdate)
-      .filter((u) => u.status === 'published');
-    const items = sortUpdatesPinnedThenNewest(rawItems);
-    const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    const pool = await fetchPublishedCollectionCached<AdminUpdate>(
+      COLLECTION_NAMES.updates,
+      1200
+    );
+    const ordered = sortAdminUpdatesClient(
+      pool.items.filter((u) => u.status === 'published')
+    );
+    const offset =
+      options.cursor?.mode === 'offset' ? Math.max(0, options.cursor.offset) : 0;
+    const page = sliceWithOffsetCursor(ordered, pageSize, offset);
+    const items = page.items;
 
     const publicAuthorUids = Array.from(
       new Set(
@@ -276,8 +248,9 @@ export async function fetchOfficialUpdatesPage(
     return {
       items,
       authorMap,
-      nextCursor: hasMore ? lastDoc : null,
-      hasMore,
+      nextCursor:
+        page.nextOffset !== null ? { mode: 'offset', offset: page.nextOffset } : null,
+      hasMore: page.hasMore,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAMES.updates);
@@ -925,31 +898,23 @@ export async function deleteOfficialUpdateCascading(input: {
     }
   }
 
-  const [commentsSnap, reactionsSnap, savedSnap, mappingSnap, pollDeleteRefs] =
+  const [commentsRes, reactionsRes, savedActorSnap, mappingSnap, pollDeleteRefs] =
     await Promise.all([
-      getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.postComments),
-          where('postId', '==', input.updateId),
-          where('status', '==', 'published'),
-          limit(200)
-        )
-      ).catch(() => null),
-      getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.postReactions),
-          where('targetCollection', '==', 'updates'),
-          where('targetId', '==', input.updateId),
-          limit(300)
-        )
-      ).catch(() => null),
-      getDocs(
-        query(
-          collection(db, COLLECTION_NAMES.savedPosts),
-          where('ownerUID', '==', input.actorUid),
-          where('targetCollection', '==', 'updates'),
-          where('targetId', '==', input.updateId),
-          limit(200)
+      fetchCollectionDocsPaginated<PostComment>({
+        collectionName: COLLECTION_NAMES.postComments,
+        filter: { field: 'status', op: '==', value: 'published' },
+        maxDocs: 2400,
+      }).catch(() => null),
+      fetchCollectionDocsPaginated({
+        collectionName: COLLECTION_NAMES.postReactions,
+        filter: { field: 'targetCollection', op: '==', value: 'updates' },
+        maxDocs: 2400,
+      }).catch(() => null),
+      getDoc(
+        doc(
+          db,
+          COLLECTION_NAMES.savedPosts,
+          `${input.actorUid}_updates_${input.updateId}`
         )
       ).catch(() => null),
       getDoc(doc(db, COLLECTION_NAMES.adminUpdateMappings, input.updateId)).catch(
@@ -969,11 +934,18 @@ export async function deleteOfficialUpdateCascading(input: {
     ...existingMediaIds.map((imgId) =>
       doc(db, COLLECTION_NAMES.mediaImages, imgId)
     ),
-    ...(commentsSnap?.docs
-      .filter((d) => (d.data() as PostComment).targetCollection === 'updates')
+    ...(commentsRes?.docs
+      .filter((d) => {
+        const data = d.data() as PostComment;
+        return (
+          data.postId === input.updateId && data.targetCollection === 'updates'
+        );
+      })
       .map((d) => d.ref) ?? []),
-    ...(reactionsSnap?.docs.map((d) => d.ref) ?? []),
-    ...(savedSnap?.docs.map((d) => d.ref) ?? []),
+    ...(reactionsRes?.docs
+      .filter((d) => (d.data() as { targetId?: string }).targetId === input.updateId)
+      .map((d) => d.ref) ?? []),
+    ...(savedActorSnap?.exists() ? [savedActorSnap.ref] : []),
   ];
 
   const CHUNK_SIZE = 400;
@@ -1148,22 +1120,12 @@ export async function fetchOfficialUpdateComments(
   if (!isValidFirestoreId(updateId)) return [];
 
   try {
-    const snap = await getDocs(
-      query(
-        collection(db, COLLECTION_NAMES.postComments),
-        where('postId', '==', updateId),
-        where('status', '==', 'published'),
-        limit(150)
-      )
-    );
-    const items = snap.docs
-      .map((d) => d.data() as PostComment)
-      .filter((c) => c.targetCollection === 'updates')
-      .sort((a, b) => {
-        const aMs = extractTimestampMs(a.createdAt) ?? 0;
-        const bMs = extractTimestampMs(b.createdAt) ?? 0;
-        return aMs - bMs;
-      });
+    const pool = await fetchPublishedCommentsPool(COLLECTION_NAMES.postComments);
+    const items = filterAndSortCommentsForTarget<PostComment>({
+      comments: pool.items as unknown as PostComment[],
+      postId: updateId,
+      targetCollection: 'updates',
+    });
 
     const uids = Array.from(
       new Set(items.map((c) => c.ownerUID).filter(isValidFirestoreId))
@@ -1395,6 +1357,7 @@ export async function addOfficialUpdateComment(input: {
       }).catch(() => undefined);
     }
 
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
     notifyAdminUpdateCommentMutated(input.updateId, commentsCount);
 
     const nowMs = Date.now();
@@ -1450,6 +1413,7 @@ export async function editOfficialUpdateComment(input: {
         refreshToken: () => refreshAuthSessionToken(),
       }
     );
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
   } catch (error) {
     if (!isFirestoreSdkError(error)) {
       throw error;
@@ -1499,6 +1463,7 @@ export async function deleteOfficialUpdateComment(input: {
       }
     );
 
+    invalidateNoIndexCollectionCache(COLLECTION_NAMES.postComments);
     notifyAdminUpdateCommentMutated(input.updateId, nextCount);
     return nextCount;
   } catch (error) {

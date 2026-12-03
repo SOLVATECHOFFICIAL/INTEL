@@ -116,6 +116,10 @@ clientsClaim();
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST ?? []);
 
+sw.addEventListener('install', () => {
+  void sw.skipWaiting();
+});
+
 const SENSITIVE_HOSTS = new Set([
   'firestore.googleapis.com',
   'identitytoolkit.googleapis.com',
@@ -140,10 +144,14 @@ registerRoute(
   async ({ event, request }) => {
     const strategy = new NetworkFirst({
       cacheName: 'lasued-pages-v2',
-      networkTimeoutSeconds: 4,
+      networkTimeoutSeconds: 7,
       plugins: [
+        {
+          cacheKeyWillBeUsed: async () =>
+            new URL('/index.html', sw.location.origin).href,
+        },
         new ExpirationPlugin({
-          maxEntries: 25,
+          maxEntries: 15,
           maxAgeSeconds: 24 * 60 * 60,
         }),
       ],
@@ -211,16 +219,13 @@ registerRoute(
   })
 );
 
-// Same-origin static assets & images (excluding /api/* and auth endpoints)
+// Same-origin media images & local fonts (excluding /api/* and hashed JS/CSS chunks handled by precache)
 registerRoute(
   ({ request, url }) =>
     request.method === 'GET' &&
     url.origin === sw.location.origin &&
     !isSensitiveOrApiUrl(url) &&
-    (request.destination === 'image' ||
-      request.destination === 'style' ||
-      request.destination === 'script' ||
-      request.destination === 'font'),
+    (request.destination === 'image' || request.destination === 'font'),
   new StaleWhileRevalidate({
     cacheName: 'lasued-static-assets-v2',
     plugins: [

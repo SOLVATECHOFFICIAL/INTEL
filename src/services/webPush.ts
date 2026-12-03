@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -19,6 +20,10 @@ import {
   type PushSubscriptionRecord,
 } from '../types/database';
 import { extractTimestampMs } from '../utils/contextualSearch';
+import {
+  isTransientFirestoreConnectionError,
+  runWithFirestoreConnectionRetry,
+} from '../utils/firestoreRetry';
 import {
   isNotificationAllowedByPrefs,
   type NotificationPreferences,
@@ -38,8 +43,10 @@ let cachedServerVapidKey: string | null | undefined;
 let cachedVapidNullUntilMs = 0;
 const VAPID_NULL_CACHE_TTL_MS = 5_000;
 const PUSH_ENDPOINT_MARKER_PREFIX = 'lasued_intel_push_synced_';
+const PUSH_PENDING_SYNC_PREFIX = 'lasued_intel_push_pending_';
 const PUSH_OPT_OUT_KEY_PREFIX = 'lasued_intel_push_opt_out_';
 const sessionVerifiedPushEndpoints = new Map<string, string>();
+const pendingSyncRetryTimers = new Map<string, number>();
 let attachedOnlineListener = false;
 
 function ensureOnlineCacheResetListener(): void {
@@ -233,6 +240,65 @@ export function readSyncedPushMarker(uid: string): string | null {
   }
 }
 
+export function readPendingPushSyncMarker(uid: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(`${PUSH_PENDING_SYNC_PREFIX}${uid}`);
+  } catch {
+    return null;
+  }
+}
+
+function writePendingPushSyncMarker(uid: string, endpoint: string | null): void {
+  if (typeof window === 'undefined') return;
+  const key = `${PUSH_PENDING_SYNC_PREFIX}${uid}`;
+  try {
+    if (!endpoint) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, endpoint);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function schedulePendingPushSyncRetry(uid: string): void {
+  if (typeof window === 'undefined' || !isValidFirestoreId(uid)) return;
+  if (pendingSyncRetryTimers.has(uid)) return;
+
+  const runRetry = async () => {
+    pendingSyncRetryTimers.delete(uid);
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (readDevicePushOptOut(uid)) {
+      writePendingPushSyncMarker(uid, null);
+      return;
+    }
+    if ('Notification' in window && Notification.permission !== 'granted') {
+      writePendingPushSyncMarker(uid, null);
+      return;
+    }
+    const sub = await getActiveBrowserPushSubscription();
+    if (!sub) return;
+    try {
+      await savePushSubscriptionForUser(uid, sub);
+    } catch {
+      // Subsequent focus/online/verify cycle will retry again
+    }
+  };
+
+  const timerId = window.setTimeout(() => {
+    void runRetry();
+  }, 4_000);
+  pendingSyncRetryTimers.set(uid, timerId);
+
+  const onOnlineRetry = () => {
+    window.removeEventListener('online', onOnlineRetry);
+    void runRetry();
+  };
+  window.addEventListener('online', onOnlineRetry, { once: true });
+}
+
 export function readDevicePushOptOut(uid?: string | null): boolean {
   if (typeof window === 'undefined' || !uid || !isValidFirestoreId(uid)) {
     return false;
@@ -364,13 +430,8 @@ export async function savePushSubscriptionForUser(
       ? navigator.platform.slice(0, 64)
       : undefined;
 
-  const existingSnap = await withTimeout(
-    getDocFromServer(subRef)
-      .catch(() => getDoc(subRef))
-      .catch(() => null),
-    6000,
-    'Timed out checking existing push subscription.'
-  ).catch(() => null);
+  writePendingPushSyncMarker(uid, endpoint);
+
   const basePayload: {
     id: string;
     uid: string;
@@ -393,32 +454,36 @@ export async function savePushSubscriptionForUser(
   if (userAgent) basePayload.userAgent = userAgent;
   if (platform) basePayload.platform = platform;
 
-  if (existingSnap?.exists()) {
-    try {
-      await updateDoc(subRef, basePayload);
-    } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code ?? '')
-          : '';
-      if (code.includes('not-found')) {
-        await setDoc(subRef, {
-          ...basePayload,
-          createdAt: serverTimestamp(),
-        });
-      } else {
+  await enableNetwork(db).catch(() => undefined);
+
+  // Try single-RTT updateDoc first (preserving existing createdAt per firestore.rules),
+  // falling back to setDoc with createdAt only when the subscription doc does not exist yet.
+  await runWithFirestoreConnectionRetry(
+    async () => {
+      await enableNetwork(db).catch(() => undefined);
+      try {
+        await updateDoc(subRef, basePayload);
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '').toLowerCase()
+            : '';
+        if (code.includes('not-found')) {
+          await setDoc(subRef, {
+            ...basePayload,
+            createdAt: serverTimestamp(),
+          });
+          return;
+        }
         throw err;
       }
-    }
-  } else {
-    await setDoc(subRef, {
-      ...basePayload,
-      createdAt: serverTimestamp(),
-    });
-  }
+    },
+    { maxAttempts: 3, baseDelayMs: 450 }
+  );
 
   sessionVerifiedPushEndpoints.set(uid, endpoint);
   writeSyncedPushMarker(uid, endpoint);
+  writePendingPushSyncMarker(uid, null);
 
   return {
     id: subId,
@@ -479,29 +544,53 @@ export async function verifyStoredPushSubscriptionForUser(
   const { endpoint } = extractSubscriptionKeys(sub);
   if (!isValidHttpsPushEndpoint(endpoint)) return false;
 
-  if (sessionVerifiedPushEndpoints.get(uid) === endpoint) {
+  const hasPendingSync = readPendingPushSyncMarker(uid) === endpoint;
+  if (!hasPendingSync && sessionVerifiedPushEndpoints.get(uid) === endpoint) {
     return true;
   }
 
   try {
-    const subId = await computeDeterministicPushSubscriptionId(endpoint);
-    const subRef = doc(
-      db,
-      COLLECTION_NAMES.privateUserData,
-      uid,
-      SUBCOLLECTION_NAMES.pushSubscriptions,
-      subId
+    await enableNetwork(db).catch(() => undefined);
+    if (!hasPendingSync) {
+      const subId = await computeDeterministicPushSubscriptionId(endpoint);
+      const subRef = doc(
+        db,
+        COLLECTION_NAMES.privateUserData,
+        uid,
+        SUBCOLLECTION_NAMES.pushSubscriptions,
+        subId
+      );
+      const snap = await withTimeout(
+        getDocFromServer(subRef).catch(() => getDoc(subRef)),
+        6000,
+        'Timed out reading push subscription status.'
+      ).catch(() => null);
+      if (snap?.exists() && snap.data()?.endpoint === endpoint) {
+        sessionVerifiedPushEndpoints.set(uid, endpoint);
+        writeSyncedPushMarker(uid, endpoint);
+        writePendingPushSyncMarker(uid, null);
+        return true;
+      }
+    }
+    // Subscription doc was missing on server, pending sync, or endpoint rotated; persist cleanly
+    await withTimeout(
+      savePushSubscriptionForUser(uid, sub),
+      20000,
+      'Timed out syncing notification subscription.'
     );
-    const snap = await getDocFromServer(subRef).catch(() => getDoc(subRef));
-    if (snap.exists() && snap.data()?.endpoint === endpoint) {
-      sessionVerifiedPushEndpoints.set(uid, endpoint);
-      writeSyncedPushMarker(uid, endpoint);
+    return true;
+  } catch (err) {
+    const isTimeoutOrTransient =
+      isTransientFirestoreConnectionError(err) ||
+      (err instanceof Error && /timed out/i.test(err.message));
+    if (
+      isTimeoutOrTransient &&
+      (readSyncedPushMarker(uid) === endpoint ||
+        readPendingPushSyncMarker(uid) === endpoint)
+    ) {
+      schedulePendingPushSyncRetry(uid);
       return true;
     }
-    // Subscription doc was missing on server or endpoint rotated; persist cleanly
-    await savePushSubscriptionForUser(uid, sub);
-    return true;
-  } catch {
     return false;
   }
 }
@@ -525,7 +614,7 @@ export async function subscribeDeviceToWebPush(
     );
   }
 
-  const registration = await waitForActiveServiceWorker(5000);
+  const registration = await waitForActiveServiceWorker(6500);
 
   if (!registration?.pushManager) {
     throw new Error(
@@ -537,7 +626,7 @@ export async function subscribeDeviceToWebPush(
 
   let subscription = await withTimeout(
     registration.pushManager.getSubscription(),
-    5000,
+    6000,
     'Timed out reading current push subscription.'
   );
   if (subscription) {
@@ -576,17 +665,55 @@ export async function subscribeDeviceToWebPush(
         userVisibleOnly: true,
         applicationServerKey: applicationServerKey as unknown as BufferSource,
       }),
-      12000,
+      15000,
       'Chrome push registration did not respond in time. Check your internet connection and browser notification permissions, then try again.'
     );
   }
 
   writeDevicePushOptOut(uid, false);
-  return await withTimeout(
-    savePushSubscriptionForUser(uid, subscription),
-    10000,
-    'Timed out saving your notification subscription. Check your connection and try again.'
-  );
+
+  const keys = extractSubscriptionKeys(subscription);
+  if (
+    !isValidHttpsPushEndpoint(keys.endpoint) ||
+    keys.p256dh.length < 20 ||
+    keys.authKey.length < 10
+  ) {
+    return await savePushSubscriptionForUser(uid, subscription);
+  }
+
+  try {
+    return await withTimeout(
+      savePushSubscriptionForUser(uid, subscription),
+      25000,
+      'Timed out saving your notification subscription. Check your connection and try again.'
+    );
+  } catch (err) {
+    const isTimeoutOrTransient =
+      isTransientFirestoreConnectionError(err) ||
+      (err instanceof Error && /timed out/i.test(err.message));
+    if (!isTimeoutOrTransient) {
+      throw err;
+    }
+
+    // The browser ALREADY granted permission and created a valid PushSubscription.
+    // Persist the endpoint locally and auto-sync to Firestore cleanly on reconnect instead
+    // of leaving the button broken/reverted after the user tapped Allow.
+    const subId = await computeDeterministicPushSubscriptionId(keys.endpoint);
+    const env = detectDeviceEnvironment();
+    writeSyncedPushMarker(uid, keys.endpoint);
+    writePendingPushSyncMarker(uid, keys.endpoint);
+    schedulePendingPushSyncRetry(uid);
+    return {
+      id: subId,
+      uid,
+      endpoint: keys.endpoint,
+      p256dh: keys.p256dh,
+      auth: keys.authKey,
+      isStandalone: env.isStandalone,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+  }
 }
 
 export async function disableCurrentDevicePushSubscription(
@@ -599,6 +726,7 @@ export async function disableCurrentDevicePushSubscription(
   if (uid && isValidFirestoreId(uid)) {
     sessionVerifiedPushEndpoints.delete(uid);
     writeSyncedPushMarker(uid, null);
+    writePendingPushSyncMarker(uid, null);
     if (options?.markOptedOut) {
       writeDevicePushOptOut(uid, true);
     }
