@@ -92,13 +92,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     try {
       await sendPasswordResetEmail(auth, normalizedEmail);
       setStatusMessage(
-        `If an account exists for ${normalizedEmail}, a Firebase password reset link has been sent. Check your inbox and spam folder.`
+        `If an account exists for ${normalizedEmail}, a password reset link has been sent. Check your inbox and spam folder.`
       );
     } catch (error) {
       // Prevent account enumeration while ensuring clear UX if Firebase returns user-not-found
       if (isFirebaseErrorCode(error, 'auth/user-not-found')) {
         setStatusMessage(
-          `If an account exists for ${normalizedEmail}, a Firebase password reset link has been sent. Check your inbox and spam folder.`
+          `If an account exists for ${normalizedEmail}, a password reset link has been sent. Check your inbox and spam folder.`
         );
       } else {
         setErrorMessage(mapFirebaseAuthError(error));

@@ -405,10 +405,10 @@ export async function savePushSubscriptionForUser(
 
   const { endpoint, p256dh, authKey } = extractSubscriptionKeys(subscription);
   if (!isValidHttpsPushEndpoint(endpoint)) {
-    throw new Error('Browser returned an invalid push endpoint URL.');
+    throw new Error('Unable to enable notifications on this browser.');
   }
   if (p256dh.length < 20 || authKey.length < 10) {
-    throw new Error('Browser push encryption keys were incomplete.');
+    throw new Error('Unable to enable notifications on this browser.');
   }
 
   const subId = await computeDeterministicPushSubscriptionId(endpoint);
@@ -610,7 +610,7 @@ export async function subscribeDeviceToWebPush(
 
   if (!vapidKey) {
     throw new Error(
-      'Web Push server keys are not configured for this deployment yet.'
+      'Push notifications are not available right now.'
     );
   }
 
@@ -619,8 +619,8 @@ export async function subscribeDeviceToWebPush(
   if (!registration?.pushManager) {
     throw new Error(
       import.meta.env?.DEV
-        ? 'Browser notifications are allowed. Closed-browser push activates on the live deployed HTTPS app (this preview server runs without a background service worker).'
-        : 'Background notification service is not active yet. Refresh the page and tap Allow Notifications again.'
+        ? 'Browser notifications are allowed. Background alerts activate on the live HTTPS site.'
+        : 'Background notifications are not active yet. Refresh the page and try again.'
     );
   }
 
@@ -1163,8 +1163,8 @@ async function triggerLocalNotificationPreview(input: {
       title: `LASUED Intel Test Alert (1/${input.count})`,
       body:
         input.count === 1
-          ? 'Local notification preview works in your notification tray.'
-          : 'First preview alert — stacked alerts use unique tags like WhatsApp.',
+          ? 'Notifications are working on your device.'
+          : 'First alert in your notification stack test.',
       targetPath: '/?view=notifications',
     },
     {
@@ -1174,7 +1174,7 @@ async function triggerLocalNotificationPreview(input: {
     },
     {
       title: `Campus Mention (3/${input.count})`,
-      body: 'Chidi @mentioned you in The Unfiltered — stacked notification preview.',
+      body: 'Chidi @mentioned you in Anonymous.',
       targetPath: '/?view=anonymous',
     },
   ].slice(0, input.count);
@@ -1298,8 +1298,8 @@ export async function sendTestPushNotifications(input?: {
               attempted: data.attempted ?? 0,
               message:
                 count > 1
-                  ? `${count} stacked Web Push alerts sent to your notification bar!`
-                  : 'Test Web Push alert delivered! Check your device notification bar.',
+                  ? `${count} alerts sent to your device!`
+                  : 'Test notification sent! Check your notification tray.',
             };
           }
 
@@ -1309,7 +1309,7 @@ export async function sendTestPushNotifications(input?: {
             delivered: 0,
             attempted: data.attempted ?? 0,
             message:
-              'Push endpoint did not accept delivery (your browser subscription may need re-enabling).',
+              'Could not deliver push notification. Try turning notifications off and back on.',
           };
         }
       }
@@ -1339,7 +1339,7 @@ export async function sendTestPushNotifications(input?: {
       delivered: shownLocally,
       attempted: count,
       message:
-        'Local notification preview shown (real closed-browser & offline-queue push activates once server VAPID & Firebase Admin keys are deployed on Vercel).',
+        'Test notification shown. Background alerts activate once live push delivery is configured.',
     };
   }
 

@@ -523,7 +523,7 @@ test('formatFirestoreOrAppError extracts clean error strings from structured Fir
   );
   assert.match(
     formatFirestoreOrAppError(jsonWrapped, 'Fallback'),
-    /Permission denied by database security rules/i
+    /do not have permission/i
   );
 
   const customJson = new Error(
@@ -551,7 +551,7 @@ test('formatFirestoreOrAppError extracts clean error strings from structured Fir
     internalAssertionJson,
     'Fallback'
   );
-  assert.match(formattedAssertion, /Live sync connection was interrupted/i);
+  assert.match(formattedAssertion, /Connection was interrupted/i);
   assert.doesNotMatch(formattedAssertion, /INTERNAL ASSERTION FAILED/i);
 });
 

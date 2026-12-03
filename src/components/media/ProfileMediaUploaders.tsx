@@ -16,7 +16,6 @@ import { formatFirestoreOrAppError } from '../../utils/authValidation';
 import {
   ALL_IMAGE_FILE_ACCEPT,
   compressImageFile,
-  formatByteSize,
   type CompressedImageResult,
 } from '../../utils/imageCompression';
 import { FirestoreImage } from './FirestoreImage';
@@ -88,16 +87,13 @@ export const ProfileMediaUploaders = React.forwardRef<
 
     setLocalError(null);
     setAvatarBusy(true);
-    setAvatarProgress({ percent: 15, label: 'Compressing profile photo...' });
     try {
       const compressed = await compressImageFile(file, 'avatar');
       setPendingAvatar(compressed);
-      setAvatarProgress(null);
     } catch (error) {
-      setAvatarProgress(null);
       const msg = formatFirestoreOrAppError(
         error,
-        'Could not compress that profile photograph.'
+        'Could not process this photo. Please try another image.'
       );
       setLocalError(msg);
       onError(msg);
@@ -121,13 +117,13 @@ export const ProfileMediaUploaders = React.forwardRef<
       await onUpdated();
       setPendingAvatar(null);
       setAvatarProgress(null);
-      onStatus('Profile picture compressed and saved.');
+      onStatus('Profile photo updated.');
     } catch (error) {
       setAvatarProgress(null);
       onError(
         formatFirestoreOrAppError(
           error,
-          'Firebase could not save your profile picture. Please try again.'
+          'Could not save your profile photo. Please try again.'
         )
       );
     } finally {
@@ -177,16 +173,13 @@ export const ProfileMediaUploaders = React.forwardRef<
 
     setLocalError(null);
     setCoverBusy(true);
-    setCoverProgress({ percent: 15, label: 'Compressing cover photo...' });
     try {
       const compressed = await compressImageFile(file, 'cover');
       setPendingCover(compressed);
-      setCoverProgress(null);
     } catch (error) {
-      setCoverProgress(null);
       const msg = formatFirestoreOrAppError(
         error,
-        'Could not compress that cover photograph.'
+        'Could not process this photo. Please try another image.'
       );
       setLocalError(msg);
       onError(msg);
@@ -210,13 +203,13 @@ export const ProfileMediaUploaders = React.forwardRef<
       await onUpdated();
       setPendingCover(null);
       setCoverProgress(null);
-      onStatus('Cover photograph compressed and saved.');
+      onStatus('Cover photo updated.');
     } catch (error) {
       setCoverProgress(null);
       onError(
         formatFirestoreOrAppError(
           error,
-          'Firebase could not save your cover photograph. Please try again.'
+          'Could not save your cover photo. Please try again.'
         )
       );
     } finally {
@@ -283,7 +276,7 @@ export const ProfileMediaUploaders = React.forwardRef<
             onError(
               formatFirestoreOrAppError(
                 error,
-                'Firebase could not save your cover photograph. Please try again.'
+                'Could not save your cover photo. Please try again.'
               )
             );
             throw error;
@@ -310,7 +303,7 @@ export const ProfileMediaUploaders = React.forwardRef<
             onError(
               formatFirestoreOrAppError(
                 error,
-                'Firebase could not save your profile picture. Please try again.'
+                'Could not save your profile photo. Please try again.'
               )
             );
             throw error;
@@ -346,7 +339,7 @@ export const ProfileMediaUploaders = React.forwardRef<
           Profile &amp; Cover Photos
         </h3>
         <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-          Tap + to choose a photo from your device. Images resize automatically.
+          Tap + to upload a profile or cover photo.
         </p>
       </div>
 
@@ -366,8 +359,8 @@ export const ProfileMediaUploaders = React.forwardRef<
             Cover Photo
           </span>
           {pendingCover && (
-            <span className="text-xs font-medium text-[#1E88E5] tabular-nums dark:text-sky-400">
-              Ready: {formatByteSize(pendingCover.byteSize)} · Previewing
+            <span className="text-xs font-medium text-[#1E88E5] dark:text-sky-400">
+              New cover selected
             </span>
           )}
         </div>
@@ -476,7 +469,7 @@ export const ProfileMediaUploaders = React.forwardRef<
               className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-800/60 dark:bg-slate-800 dark:text-red-400 dark:hover:bg-red-950/40"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              {pendingCover ? 'Discard Preview' : 'Remove Cover'}
+              {pendingCover ? 'Cancel' : 'Remove Cover'}
             </button>
           )}
         </div>
@@ -543,7 +536,7 @@ export const ProfileMediaUploaders = React.forwardRef<
               </p>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
                 {pendingAvatar
-                  ? `Preview ready (${formatByteSize(pendingAvatar.byteSize)}, ${pendingAvatar.width}×${pendingAvatar.height}). Save to apply.`
+                  ? 'New photo selected. Save to update your profile.'
                   : 'Tap the circle or button below to choose a profile photo.'}
               </p>
             </div>
@@ -603,7 +596,7 @@ export const ProfileMediaUploaders = React.forwardRef<
                   className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-800/60 dark:bg-slate-800 dark:text-red-400 dark:hover:bg-red-950/40"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {pendingAvatar ? 'Discard Preview' : 'Remove Photo'}
+                  {pendingAvatar ? 'Cancel' : 'Remove Photo'}
                 </button>
               )}
             </div>

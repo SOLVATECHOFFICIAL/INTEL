@@ -1247,10 +1247,8 @@ export function App() {
                     aria-hidden="true"
                   />
                   <span>
-                    Live Online / Last Seen status is blocked by your live
-                    Firebase Firestore Rules. Paste and publish the updated{' '}
-                    <span className="font-mono">firestore.rules</span> in
-                    Firebase Console so your online status saves immediately.
+                    Live online status is temporarily unavailable. Please try
+                    again later.
                   </span>
                 </div>
                 <button

@@ -989,13 +989,13 @@ export function validateMediaUrls(urls: string[] | undefined): void {
   if (!urls) return;
   if (urls.length > BLUEPRINT_LIMITS.mediaMaxCount) {
     throw new Error(
-      `At most ${BLUEPRINT_LIMITS.mediaMaxCount} media URLs are permitted per document.`
+      `At most ${BLUEPRINT_LIMITS.mediaMaxCount} image links are allowed.`
     );
   }
   for (const url of urls) {
     if (!isSafeMediaUrl(url)) {
       throw new Error(
-        'Invalid media URL. Store only external HTTPS/HTTP URLs (max 512 chars), never Base64 data URIs.'
+        'Invalid image URL. Please provide a valid web link.'
       );
     }
   }
@@ -1031,7 +1031,7 @@ export function validatePostMediaItems(items: PostMediaMeta[] | undefined): void
       item.byteSize > BLUEPRINT_LIMITS.mediaMaxBytes
     ) {
       throw new Error(
-        `Compressed image at position ${index + 1} exceeds the Firestore safety threshold.`
+        `Photo ${index + 1} is too large. Please choose a smaller image.`
       );
     }
     if (
@@ -1058,14 +1058,14 @@ export function validateMediaImagePayload(
   const height = Number(payload.height ?? 0);
 
   if (!isValidFirestoreId(id) || !isValidFirestoreId(targetId)) {
-    throw new Error('Invalid image document identifiers.');
+    throw new Error('Invalid image reference.');
   }
   if (
     targetCollection === 'anonymousPosts' &&
     ('ownerUID' in payload || 'authorUid' in payload || 'filename' in payload)
   ) {
     throw new Error(
-      'Anonymous image documents must never store ownerUID or filename metadata.'
+      'Anonymous photos cannot include personal metadata.'
     );
   }
   if (!isSupportedImageMimeType(mimeType)) {
@@ -1087,7 +1087,7 @@ export function validateMediaImagePayload(
     byteSize > BLUEPRINT_LIMITS.mediaMaxBytes
   ) {
     throw new Error(
-      'Compressed image size exceeds the safe per-document limit.'
+      'Image file size is too large. Please choose a smaller photo.'
     );
   }
   if (
@@ -1095,7 +1095,7 @@ export function validateMediaImagePayload(
     base64Data.length > BLUEPRINT_LIMITS.mediaBase64MaxChars
   ) {
     throw new Error(
-      'Encoded image data exceeds the safe Firestore Base64 document ceiling.'
+      'Image file size exceeds the allowed limit. Please choose a smaller photo.'
     );
   }
 }

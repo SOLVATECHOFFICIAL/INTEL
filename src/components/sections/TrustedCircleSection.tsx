@@ -376,7 +376,7 @@ export const TrustedCircleSection: React.FC<TrustedCircleSectionProps> = ({
       setPhotoUrl('');
     } catch (error) {
       setErrorMessage(
-        formatFirestoreOrAppError(error, 'Could not compress profile photo.')
+        formatFirestoreOrAppError(error, 'Could not process that photo. Please try another image.')
       );
     } finally {
       setCompressingPhoto(false);
@@ -832,7 +832,7 @@ export const TrustedCircleSection: React.FC<TrustedCircleSectionProps> = ({
                     />
                   )}
                   <span>
-                    {compressingPhoto ? 'Compressing...' : 'Upload Photo'}
+                    {compressingPhoto ? 'Adding...' : 'Upload Photo'}
                   </span>
                 </button>
                 <input

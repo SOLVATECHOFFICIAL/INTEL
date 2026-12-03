@@ -234,8 +234,8 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
           promptPromise,
           12000,
           isEmbeddedIframeContext()
-            ? 'Notification prompts cannot appear inside a preview frame. Open this app directly in a full Chrome tab and tap Allow Notifications.'
-            : 'Browser did not show the notification prompt in time. Check Chrome site settings and allow notifications.'
+            ? 'Notification prompts cannot appear inside an embedded view. Open this site in its own browser tab and try again.'
+            : 'The notification prompt timed out. Check your browser site settings and allow notifications.'
         );
         setPermission(resolvedPermission);
       }
@@ -246,8 +246,8 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
         if (resolvedPermission === 'default') {
           setErrorMessage(
             isEmbeddedIframeContext()
-              ? 'Chrome blocked the notification popup inside this preview window. Open this website directly in its own Chrome tab to allow background notifications.'
-              : 'Notification permission prompt was closed before allowing. Tap Allow Notifications again and choose Allow.'
+              ? 'Your browser blocked the notification prompt inside this embedded view. Open this website in its own browser tab to allow alerts.'
+              : 'Notification prompt was closed before allowing. Tap Allow Notifications again and choose Allow.'
           );
         }
         return false;
@@ -261,7 +261,7 @@ export function useWebPushNotifications(): UseWebPushNotificationsResult {
         setVerifiedCheckDoneForUid(user.uid);
         setVerifiedForUid(null);
         setErrorMessage(
-          'Browser notifications are allowed. Closed-browser background alerts will activate once server Web Push keys are added to your deployment.'
+          'Browser notifications are allowed. Background alerts will activate once live push delivery is available.'
         );
         return false;
       }

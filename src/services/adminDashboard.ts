@@ -1057,7 +1057,7 @@ export async function adminDeleteCommentWithAudit(input: {
     }
     if (targetBadge && targetBadge !== 'none') {
       throw new Error(
-        'Moderators can only delete comments made by ordinary members.'
+        'Moderators can only remove comments from standard member accounts.'
       );
     }
   }

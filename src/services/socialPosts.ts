@@ -232,7 +232,7 @@ function buildOrderedMediaItems(
     }
 
     if (!att.compressed) {
-      throw new Error(`Missing compressed image data for photograph ${index + 1}.`);
+      throw new Error(`Photo ${index + 1} is incomplete. Please select it again.`);
     }
 
     const meta: PostMediaMeta = {
@@ -453,11 +453,11 @@ export async function createCommunityPostWithMedia(input: {
     percent: 30,
     label:
       mediaItems.length > 0
-        ? `Uploading ${mediaItems.length} compressed photograph(s)...`
-        : 'Publishing campus update...',
+        ? `Uploading ${mediaItems.length === 1 ? 'photo' : `${mediaItems.length} photos`}...`
+        : 'Publishing update...',
   });
 
-  input.onProgress?.({ percent: 70, label: 'Confirming with Firebase...' });
+  input.onProgress?.({ percent: 70, label: 'Publishing post...' });
 
   const path = `${COLLECTION_NAMES.posts}/${postId}`;
   await commitWriteBatchWithRetry(
@@ -674,7 +674,7 @@ export async function createAnonymousPostWithMedia(input: {
     percent: 30,
     label:
       mediaItems.length > 0
-        ? `Uploading ${mediaItems.length} anonymous photograph(s)...`
+        ? `Uploading ${mediaItems.length === 1 ? 'photo' : `${mediaItems.length} photos`}...`
         : 'Publishing anonymous post...',
   });
 
@@ -683,7 +683,7 @@ export async function createAnonymousPostWithMedia(input: {
     input.authorRole
   );
 
-  input.onProgress?.({ percent: 72, label: 'Confirming with Firebase...' });
+  input.onProgress?.({ percent: 72, label: 'Publishing post...' });
 
   const path = `${COLLECTION_NAMES.anonymousPosts}/${postId}`;
   await commitWriteBatchWithRetry(
@@ -1577,7 +1577,7 @@ export async function submitAnonymousReport(input: {
     const existingSnap = await getDoc(reportRef);
     if (existingSnap.exists()) {
       throw new Error(
-        'You have already reported this item. Moderators will review it shortly.'
+        'You have already reported this item. It is currently under review.'
       );
     }
     await setDoc(reportRef, payload);

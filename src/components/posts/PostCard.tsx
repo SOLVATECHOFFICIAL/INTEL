@@ -896,10 +896,10 @@ const PostCardComponent: React.FC<PostCardProps> = ({
       if (
         kind === 'anonymous' &&
         viewerTier === 'moderator' &&
-        /Permission denied/i.test(formatted)
+        /permission/i.test(formatted)
       ) {
         setCardError(
-          'This anonymous post cannot be removed by a Moderator under platform moderation rules.'
+          'This anonymous post can only be removed by a senior administrator.'
         );
       } else {
         setCardError(formatted);
@@ -1185,10 +1185,10 @@ const PostCardComponent: React.FC<PostCardProps> = ({
         if (
           kind === 'anonymous' &&
           viewerTier === 'moderator' &&
-          /Permission denied/i.test(formatted)
+          /permission/i.test(formatted)
         ) {
           setCardError(
-            'This anonymous comment cannot be removed by a Moderator under platform moderation rules.'
+            'This anonymous comment can only be removed by a senior administrator.'
           );
         } else {
           setCardError(formatted);

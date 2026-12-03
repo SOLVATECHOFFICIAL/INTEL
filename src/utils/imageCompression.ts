@@ -369,7 +369,7 @@ function encodeCanvasSync(
     prefix = `data:${activeMime};base64,`;
   }
   if (!dataUrl.startsWith(prefix)) {
-    throw new Error('Browser canvas failed to export compressed image data.');
+    throw new Error('Unable to process this image. Please try another photo.');
   }
   const base64Data = dataUrl.slice(prefix.length);
   return {

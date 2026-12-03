@@ -228,10 +228,7 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
           role="status"
           className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
         >
-          Firestore blocked a live presence write. Publish the latest{' '}
-          <span className="font-mono font-semibold">firestore.rules</span> in
-          Firebase Console so signed-in members save real-time Online &amp; Last
-          Seen timestamps.
+          Live online status updates are temporarily unavailable.
         </div>
       )}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -632,7 +629,7 @@ export const AdminMembersTab: React.FC<AdminMembersTabProps> = ({
         description={
           confirmTarget?.profile.accountStatus === 'suspended'
             ? 'Restoring this account immediately re-enables posting, commenting, and marketplace participation while preserving existing records.'
-            : 'Suspending this account blocks posting, commenting, reactions, and marketplace submissions via Firebase Security Rules while keeping existing content intact.'
+            : 'Suspending this account blocks posting, commenting, reactions, and marketplace submissions while keeping existing content intact.'
         }
         confirmLabel={
           confirmTarget?.profile.accountStatus === 'suspended'

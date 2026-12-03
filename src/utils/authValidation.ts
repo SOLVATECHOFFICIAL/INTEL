@@ -699,13 +699,13 @@ export function formatFirestoreOrAppError(
       const parsed = JSON.parse(rawMessage) as { error?: unknown };
       if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
         if (/Missing or insufficient permissions/i.test(parsed.error)) {
-          return 'Permission denied by database security rules. Please verify your details and try again.';
+          return 'You do not have permission to perform this action.';
         }
         if (FIRESTORE_INTERNAL_ASSERTION_PATTERN.test(parsed.error)) {
-          return 'Live sync connection was interrupted. Please refresh the page and try again.';
+          return 'Connection was interrupted. Please refresh the page and try again.';
         }
         if (FIRESTORE_CONNECTION_FAILURE_PATTERN.test(parsed.error)) {
-          return 'Network connection interrupted while reaching campus servers. Please check your internet connection and try again.';
+          return 'Connection interrupted. Please check your internet and try again.';
         }
         return parsed.error.trim();
       }
@@ -715,15 +715,15 @@ export function formatFirestoreOrAppError(
   }
 
   if (/Missing or insufficient permissions/i.test(rawMessage)) {
-    return 'Permission denied by database security rules. Please verify your details and try again.';
+    return 'You do not have permission to perform this action.';
   }
 
   if (FIRESTORE_INTERNAL_ASSERTION_PATTERN.test(rawMessage)) {
-    return 'Live sync connection was interrupted. Please refresh the page and try again.';
+    return 'Connection was interrupted. Please refresh the page and try again.';
   }
 
   if (FIRESTORE_CONNECTION_FAILURE_PATTERN.test(rawMessage)) {
-    return 'Network connection interrupted while reaching campus servers. Please check your internet connection and try again.';
+    return 'Connection interrupted. Please check your internet and try again.';
   }
 
   return rawMessage;
@@ -757,7 +757,7 @@ export function mapFirebaseAuthError(error: unknown): string {
       case 'auth/network-request-failed':
         return 'Network error detected. Check your internet connection and retry.';
       case 'auth/operation-not-allowed':
-        return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication -> Sign-in method -> Email/Password).';
+        return 'Email sign-in is temporarily unavailable. Please try again later.';
       default:
         break;
     }

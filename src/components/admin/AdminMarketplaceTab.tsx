@@ -136,8 +136,8 @@ export const AdminMarketplaceTab: React.FC<AdminMarketplaceTabProps> = ({
       });
       onSuccess(
         decision === 'approved'
-          ? `Approved "${item.listing.title}" for 7-day Marketplace visibility.`
-          : `Rejected "${item.listing.title}".`
+          ? `Published "${item.listing.title}" to the Marketplace for 7 days.`
+          : `Declined "${item.listing.title}".`
       );
       setReviewNote('');
       onReload();
@@ -470,7 +470,7 @@ export const AdminMarketplaceTab: React.FC<AdminMarketplaceTabProps> = ({
       <AdminConfirmDialog
         open={Boolean(deleteTarget)}
         title={`Delete "${deleteTarget?.title}"?`}
-        description="This permanently deletes the listing and all associated compressed marketplace images from Firestore and logs the removal."
+        description="This permanently deletes the listing and its photos, and records the removal in the audit log."
         confirmLabel="Delete Listing"
         tone="danger"
         busy={Boolean(busyId)}

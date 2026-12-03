@@ -56,7 +56,6 @@ import { extractTimestampMs } from '../../utils/contextualSearch';
 import {
   ALL_IMAGE_FILE_ACCEPT,
   compressImageFile,
-  formatByteSize,
   validatePostImageCountAfterAdd,
 } from '../../utils/imageCompression';
 import {
@@ -498,7 +497,7 @@ export const UpdateComposerModal: React.FC<UpdateComposerModalProps> = ({
     setIsSubmitting(true);
     setUploadProgress({
       percent: 12,
-      label: isEditing ? 'Validating update changes...' : 'Preparing update...',
+      label: isEditing ? 'Saving changes...' : 'Publishing update...',
     });
 
     try {
@@ -803,7 +802,7 @@ export const UpdateComposerModal: React.FC<UpdateComposerModalProps> = ({
                             {BLUEPRINT_LIMITS.mediaPostMaxCount})
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Pick 1 to 4 photos. Optimized automatically.
+                            Add 1 to 4 photos.
                           </p>
                         </div>
                         <button
@@ -830,7 +829,7 @@ export const UpdateComposerModal: React.FC<UpdateComposerModalProps> = ({
                           )}
                           <span>
                             {compressingCount > 0
-                              ? 'Compressing...'
+                              ? 'Adding...'
                               : attachments.length === 0
                               ? 'Add Photos'
                               : `Add More (${attachments.length}/4)`}
@@ -946,11 +945,6 @@ export const UpdateComposerModal: React.FC<UpdateComposerModalProps> = ({
                                     </button>
                                   </div>
                                 </div>
-                                {att.compressed && (
-                                  <p className="border-t border-slate-100 px-2 py-1 text-[10px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                                    {formatByteSize(att.compressed.byteSize)}
-                                  </p>
-                                )}
                               </div>
                             ))}
                           </div>
@@ -1552,7 +1546,7 @@ export const UpdateComposerModal: React.FC<UpdateComposerModalProps> = ({
                     ? 'Saving...'
                     : 'Publishing...'
                   : compressingCount > 0
-                  ? 'Compressing...'
+                  ? 'Adding photo...'
                   : isEditing
                   ? 'Save Changes'
                   : 'Publish Update'}

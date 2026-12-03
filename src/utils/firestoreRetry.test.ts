@@ -190,14 +190,14 @@ test('formatFirestoreOrAppError translates JSON-wrapped Connection failed and un
     wrapped,
     'Could not update your like right now.'
   );
-  assert.match(message, /Network connection interrupted/i);
+  assert.match(message, /Connection interrupted/i);
   assert.doesNotMatch(message, /anonymousPosts/);
 
   const unavailableMessage = formatFirestoreOrAppError(
     new Error('FirebaseError: [code=unavailable]: The operation could not be completed'),
     'Unable to reach campus servers.'
   );
-  assert.match(unavailableMessage, /Network connection interrupted/i);
+  assert.match(unavailableMessage, /Connection interrupted/i);
 });
 
 test('hasValidFirebaseConfig validates real configs and rejects placeholders', () => {
@@ -433,7 +433,7 @@ test('isFirestoreTargetIdConflictError and isTransientFirestoreConnectionError r
     ),
     'Fallback message'
   );
-  assert.match(translated, /Network connection interrupted/i);
+  assert.match(translated, /Connection interrupted/i);
 });
 
 test('isFirestoreInternalAssertionError stops retry loops and formats b815/ca9 errors cleanly', () => {
@@ -444,7 +444,7 @@ test('isFirestoreInternalAssertionError stops retry loops and formats b815/ca9 e
   assert.equal(isTransientFirestoreConnectionError(sdkCrash), false);
 
   const rawTranslated = formatFirestoreOrAppError(sdkCrash, 'Fallback');
-  assert.match(rawTranslated, /Live sync connection was interrupted/i);
+  assert.match(rawTranslated, /Connection was interrupted/i);
   assert.doesNotMatch(rawTranslated, /INTERNAL ASSERTION FAILED/i);
 
   const wrappedTranslated = formatFirestoreOrAppError(
@@ -457,6 +457,6 @@ test('isFirestoreInternalAssertionError stops retry loops and formats b815/ca9 e
     ),
     'Fallback'
   );
-  assert.match(wrappedTranslated, /Live sync connection was interrupted/i);
+  assert.match(wrappedTranslated, /Connection was interrupted/i);
   assert.doesNotMatch(wrappedTranslated, /b815|ca9|postComments/i);
 });

@@ -1681,7 +1681,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
         setComposerFeedback({
           kind: 'suspended',
           message:
-            'Anonymous posting is temporarily paused by campus administrators.',
+            'Anonymous posting is temporarily paused. Please check back later.',
         });
         return;
       }
@@ -1742,7 +1742,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
               kind: 'email_verification_required',
               pendingAction: action,
               message:
-                'Your account holds campus posting privileges, but Firebase requires a verified email address before publishing updates or photos.',
+                'Verify your email address before publishing posts or photos.',
             });
             return;
           }
@@ -1760,7 +1760,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
           kind: 'email_verification_required',
           pendingAction: action,
           message:
-            'Your account holds campus posting privileges, but Firebase requires a verified email address before publishing updates or photos.',
+            'Verify your email address before publishing posts or photos.',
         });
         return;
       }
@@ -1768,7 +1768,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
       setComposerFeedback({
         kind: 'ordinary_restricted',
         message:
-          'Ordinary community feed updates can only be published by Verified members, Moderators, or Supreme Admins with a valid verified badge. As a registered Member, you can still comment, react, and post in Anonymous.',
+          'Main feed posts are open to Verified members. As a Member, you can still comment, react, and post in Anonymous.',
       });
       return;
     }
@@ -1809,7 +1809,7 @@ export const HomeFeedWorkspace: React.FC<HomeFeedWorkspaceProps> = ({
           kind: 'email_verification_required',
           pendingAction: prev?.pendingAction ?? targetAction,
           message:
-            'Email verification has not synced yet. Open the verification link sent to your inbox, then tap Refresh again.',
+            'Email verification has not updated yet. Open the verification link in your inbox, then tap Refresh again.',
         }));
       }
     } finally {

@@ -364,8 +364,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       await refreshAccountState();
       setStatusMessage(
         user.emailVerified
-          ? 'Email verified! Your Firebase session permissions are now updated.'
-          : 'Your email still appears unverified in Firebase Auth. Please click the verification link in your inbox first.'
+          ? 'Email verified! Your account is now up to date.'
+          : 'Your email is not verified yet. Please click the verification link in your inbox first.'
       );
     } catch (error) {
       setErrorMessage(mapFirebaseAuthError(error));
@@ -1132,7 +1132,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                         className="h-4 w-4 text-[#1E88E5]"
                         aria-hidden="true"
                       />
-                      Underground Directory Privacy
+                      Private Admin Mode
                     </h3>
                     <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
                       Admin badges and directory listing stay hidden while full moderation tools stay active.

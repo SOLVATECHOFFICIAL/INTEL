@@ -807,7 +807,7 @@ export async function saveProfileMediaImage(input: {
     throw new Error('Sign in with a valid account before saving photographs.');
   }
 
-  input.onProgress?.({ percent: 25, label: 'Validating compressed image...' });
+  input.onProgress?.({ percent: 25, label: 'Uploading photo...' });
 
   const newImageId = generateFirestoreDocId(COLLECTION_NAMES.mediaImages);
   const targetCollection: MediaTargetCollection =
@@ -822,7 +822,7 @@ export async function saveProfileMediaImage(input: {
     createdAtValue: serverTimestamp(),
   });
 
-  input.onProgress?.({ percent: 65, label: 'Saving image...' });
+  input.onProgress?.({ percent: 65, label: 'Saving photo...' });
 
   const userUpdate: UpdateData<PublicUserProfile> = {
     updatedAt: serverTimestamp(),
@@ -875,7 +875,7 @@ export async function saveProfileMediaImage(input: {
         ? { photoImageId: newImageId, photoUrl: '' }
         : { coverImageId: newImageId, coverUrl: '' },
   });
-  input.onProgress?.({ percent: 100, label: 'Saved to profile' });
+  input.onProgress?.({ percent: 100, label: 'Saved' });
 
   return {
     imageId: newImageId,

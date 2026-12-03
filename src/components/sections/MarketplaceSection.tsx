@@ -81,7 +81,6 @@ import {
 import {
   ALL_IMAGE_FILE_ACCEPT,
   compressImageFile,
-  formatByteSize,
   validatePostImageCountAfterAdd,
   type CompressedImageResult,
 } from '../../utils/imageCompression';
@@ -812,7 +811,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
       }
     } catch (err) {
       setErrorMessage(
-        formatFirestoreOrAppError(err, 'Could not compress photograph.')
+        formatFirestoreOrAppError(err, 'Could not process this photo. Please try another image.')
       );
     } finally {
       setCompressingPhotos(false);
@@ -935,7 +934,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
     }
     if (isSubmissionsPaused) {
       setErrorMessage(
-        'New marketplace submissions are temporarily paused by campus administrators.'
+        'Marketplace submissions are temporarily paused. Please check back later.'
       );
       return;
     }
@@ -977,12 +976,12 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
       if (created.approvalStatus === 'approved') {
         setPublicListings((prev) => [created, ...prev]);
         setStatusMessage(
-          'Your marketplace listing is live immediately and active for 7 days.'
+          'Your listing is now live in the Marketplace for 7 days.'
         );
       } else {
         setPendingListings((prev) => [created, ...prev]);
         setStatusMessage(
-          'Your listing was submitted and queued for Moderator or Admin approval.'
+          'Your listing has been submitted and goes through a brief review before going live in the Marketplace.'
         );
       }
 
@@ -1033,17 +1032,17 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
       );
       setStatusMessage(
         decision === 'approved'
-          ? 'Listing approved and published for 7 days.'
-          : 'Listing rejected cleanly.'
+          ? 'Listing published for 7 days.'
+          : 'Listing declined.'
       );
     } catch (error) {
       const formatted = formatFirestoreOrAppError(
         error,
         'Could not complete marketplace listing review.'
       );
-      if (actorRole === 'moderator' && /Permission denied/i.test(formatted)) {
+      if (actorRole === 'moderator' && /permission/i.test(formatted)) {
         setErrorMessage(
-          'Moderators can only approve or reject marketplace listings submitted by ordinary members.'
+          'This listing requires senior admin review.'
         );
       } else {
         setErrorMessage(formatted);
@@ -1314,7 +1313,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
             Buy and sell books, gadgets, hostels, and services via WhatsApp.{' '}
             {isAutoPublished
               ? 'Your listings go live right away.'
-              : 'New listings are checked by moderators first.'}
+              : 'New listings go through a brief review before going live.'}
           </p>
         </div>
 
@@ -1341,7 +1340,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
         >
           <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
-            New marketplace listing submissions are temporarily paused by campus administrators. You can still browse existing listings.
+            New submissions are temporarily paused. Existing listings remain available to browse.
           </span>
         </div>
       )}
@@ -1387,8 +1386,8 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
             </h3>
             <span className="rounded-md bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
               {isAutoPublished
-                ? 'Instant Publish (Verified+)'
-                : 'Moderator Review'}
+                ? 'Instant Publish'
+                : 'Brief Review'}
             </span>
           </div>
 
@@ -1577,7 +1576,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                         : `Photos (${formAttachments.length}/4 max · Optional)`}
                     </span>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Images compress automatically. Photo #1 is the cover.
+                      Photo #1 is used as the cover image.
                     </p>
                   </div>
                   <button
@@ -1599,7 +1598,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                       <ImagePlus className="h-4 w-4" aria-hidden="true" />
                     )}
                     <span>
-                      {compressingPhotos ? 'Compressing...' : 'Add Photos'}
+                      {compressingPhotos ? 'Adding...' : 'Add Photos'}
                     </span>
                   </button>
                   <input
@@ -1648,9 +1647,6 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                         </button>
                         <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-[#0B1A2E]/85 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
                           {idx === 0 ? '#1 Cover' : `#${idx + 1}`}
-                        </span>
-                        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-[#0B1A2E]/85 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                          {formatByteSize(att.compressed.byteSize)}
                         </span>
                         <button
                           type="button"
@@ -1725,7 +1721,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                       )}
                       <span className="font-semibold text-[#0B1A2E] dark:text-slate-100">
                         {compressingPhotos
-                          ? 'Compressing photos...'
+                          ? 'Adding photos...'
                           : listingKind === 'product'
                             ? 'Tap to add 1–4 product photos (Required)'
                             : 'Tap to add up to 4 photos (Optional)'}
@@ -1784,7 +1780,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                     />
                   )}
                   {compressingPhotos
-                    ? 'Compressing...'
+                    ? 'Adding photo...'
                     : submitting
                       ? 'Publishing...'
                       : 'Publish Listing'}
@@ -1873,7 +1869,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                     />
                   )}
                   {compressingPhotos
-                    ? 'Compressing...'
+                    ? 'Adding photo...'
                     : submitting
                       ? 'Publishing...'
                       : 'Confirm & Publish'}
@@ -2410,7 +2406,7 @@ export const MarketplaceSection: React.FC<MarketplaceSectionProps> = ({
                   </div>
                 ) : (
                   <span className="inline-flex shrink-0 items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                    Admin review only
+                    Under review
                   </span>
                 )}
               </div>

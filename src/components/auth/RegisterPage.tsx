@@ -120,7 +120,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     if (isSubmitting) return;
     if (registrationsPaused) {
       setFormError(
-        'New account registrations are temporarily paused by the administrator.'
+        'New account registrations are temporarily paused. Please check back later.'
       );
       return;
     }

@@ -1113,11 +1113,10 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
     if (!file || coverBusy || isSuspended || !user) return;
     setCoverBusy(true);
     setActionError(null);
-    setCoverProgress({ percent: 20, label: 'Compressing cover...' });
+    setCoverProgress(null);
     try {
       const compressed = await compressImageFile(file, 'cover');
       setPendingCover(compressed);
-      setCoverProgress(null);
     } catch (error) {
       setCoverProgress(null);
       setActionError(
@@ -1192,11 +1191,10 @@ export const MemberProfilePage: React.FC<MemberProfilePageProps> = ({
     if (!file || avatarBusy || isSuspended || !user) return;
     setAvatarBusy(true);
     setActionError(null);
-    setAvatarProgress({ percent: 20, label: 'Compressing profile photo...' });
+    setAvatarProgress(null);
     try {
       const compressed = await compressImageFile(file, 'avatar');
       setPendingAvatar(compressed);
-      setAvatarProgress(null);
     } catch (error) {
       setAvatarProgress(null);
       setActionError(

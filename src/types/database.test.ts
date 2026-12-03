@@ -486,7 +486,7 @@ test('mediaImages and 4-image post metadata validators enforce Firestore size an
         byteSize: 500,
         base64Data: 'A'.repeat(64),
       }),
-    /ownerUID/
+    /personal metadata/i
   );
 
   assert.throws(
@@ -502,7 +502,7 @@ test('mediaImages and 4-image post metadata validators enforce Firestore size an
         byteSize: 1000,
         base64Data: 'A'.repeat(BLUEPRINT_LIMITS.mediaBase64MaxChars + 1),
       }),
-    /safe Firestore Base64 document ceiling/i
+    /exceeds the allowed limit/i
   );
 
   // Format A: Text-Only Post

@@ -63,7 +63,7 @@ export const PLATFORM_SECTIONS: readonly SectionDefinition[] = [
     group: 'Campus Hub',
     summary: 'Buy, sell, or find books, hostels, gadgets, and campus services.',
     emptyTitle: 'No listings yet',
-    emptyDescription: 'Approved student listings will show up here.',
+    emptyDescription: 'Available student listings will appear here.',
     errorTitle: 'Could not load Marketplace',
     errorDescription: 'Check your connection and tap Retry.',
   },

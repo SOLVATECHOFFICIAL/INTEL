@@ -176,7 +176,7 @@ function buildOrderedMediaItems(
       };
     }
     if (!att.compressed) {
-      throw new Error(`Missing compressed image data for photograph ${index + 1}.`);
+      throw new Error(`Photo ${index + 1} is incomplete. Please select it again.`);
     }
     return {
       imageId: att.imageId,
@@ -491,11 +491,11 @@ export async function createOfficialUpdateWithMedia(input: {
     percent: 32,
     label:
       mediaItems.length > 0
-        ? `Uploading ${mediaItems.length} compressed photograph(s)...`
+        ? `Uploading ${mediaItems.length === 1 ? 'photo' : `${mediaItems.length} photos`}...`
         : 'Publishing official update...',
   });
 
-  input.onProgress?.({ percent: 72, label: 'Confirming with Firebase...' });
+  input.onProgress?.({ percent: 72, label: 'Publishing update...' });
 
   const path = `${COLLECTION_NAMES.updates}/${updateId}`;
   let createdPoll: CampusPoll | null = null;

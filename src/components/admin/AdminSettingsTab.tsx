@@ -66,7 +66,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
         newRegistrationsOpen,
       });
       onSaved(saved);
-      onSuccess('Global platform settings saved to Firestore.');
+      onSuccess('Platform settings saved.');
     } catch (error) {
       onError(
         formatFirestoreOrAppError(error, 'Could not save platform settings.')

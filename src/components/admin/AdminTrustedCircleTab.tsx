@@ -137,7 +137,7 @@ export const AdminTrustedCircleTab: React.FC<AdminTrustedCircleTabProps> = ({
       onError(
         formatFirestoreOrAppError(
           error,
-          'Could not compress Trusted Circle profile photo.'
+          'Could not process that photo. Please try another image.'
         )
       );
     } finally {

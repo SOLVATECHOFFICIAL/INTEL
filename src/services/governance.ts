@@ -371,7 +371,7 @@ export async function assignMemberRoleAndBadgeAtomically(input: {
       ]);
 
       if (!userSnap.exists()) {
-        throw new Error('Member profile document no longer exists.');
+        throw new Error('Member profile no longer exists.');
       }
 
       const targetProfile = userSnap.data() as PublicUserProfile;
@@ -526,7 +526,7 @@ export async function toggleModeratorVerifiedStatusAtomically(input: {
       ]);
 
       if (!userSnap.exists()) {
-        throw new Error('Member profile document no longer exists.');
+        throw new Error('Member profile no longer exists.');
       }
 
       const targetProfile = userSnap.data() as PublicUserProfile;
@@ -1110,10 +1110,7 @@ export async function createMarketplaceListingItem(
 
   input.onProgress?.({
     percent: attachments.length > 0 ? 25 : 40,
-    label:
-      attachments.length > 0
-        ? `Preparing ${attachments.length} product photo${attachments.length === 1 ? '' : 's'}...`
-        : 'Preparing listing details...',
+    label: 'Saving listing...',
   });
 
   const autoApprove = canRolePublishCommunityFeed(input.actorRole);
@@ -1175,8 +1172,8 @@ export async function createMarketplaceListingItem(
     percent: 65,
     label:
       attachments.length > 0
-        ? 'Uploading product photos & saving listing...'
-        : 'Saving marketplace listing...',
+        ? 'Uploading photos & saving listing...'
+        : 'Saving listing...',
   });
 
   try {
@@ -1205,7 +1202,7 @@ export async function createMarketplaceListingItem(
         primeMediaImageCache(meta.imageId, attachment.compressed.dataUrl);
       }
     });
-    input.onProgress?.({ percent: 100, label: 'Listing saved!' });
+    input.onProgress?.({ percent: 100, label: 'Listing submitted' });
 
     const createdListing: MarketplaceListing = {
       id: listingId,
@@ -1244,7 +1241,7 @@ export async function reviewPendingMarketplaceListing(input: {
   emitNotification?: boolean;
 }): Promise<MarketplaceListing> {
   if (!isValidFirestoreId(input.listingId) || !isValidFirestoreId(input.actorUid)) {
-    throw new Error('Invalid marketplace review identifiers.');
+    throw new Error('Unable to review this listing.');
   }
 
   const listingRef = doc(db, COLLECTION_NAMES.marketplaceListings, input.listingId);
@@ -1263,8 +1260,8 @@ export async function reviewPendingMarketplaceListing(input: {
       if (!canApproveMarketplaceListing(input.actorRole, existing.approvalStatus)) {
         throw new Error(
           existing.approvalStatus !== 'pending_approval'
-            ? `This listing was already ${existing.approvalStatus}; duplicate approvals are blocked.`
-            : 'Only Moderators, Supreme Admins, or the Owner can approve listings.'
+            ? `This listing has already been ${existing.approvalStatus}.`
+            : 'You do not have permission to review this listing.'
         );
       }
 
@@ -1312,8 +1309,8 @@ export async function reviewPendingMarketplaceListing(input: {
             : `Marketplace listing declined: ${updated.title}`,
         body:
           input.decision === 'approved'
-            ? 'Your listing is now visible in Campus Marketplace for 7 days.'
-            : 'Your submission did not pass marketplace moderation guidelines.',
+            ? 'Your listing is now live in the Marketplace for 7 days.'
+            : 'Your listing did not meet our marketplace guidelines.',
         targetPath: `/?view=marketplace&listingId=${input.listingId}`,
         actorUid: input.actorUid,
         targetImageId: updated.mediaItems?.[0]?.imageId,

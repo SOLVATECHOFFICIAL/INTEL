@@ -55,7 +55,6 @@ import { formatFirestoreOrAppError } from '../../utils/authValidation';
 import {
   ALL_IMAGE_FILE_ACCEPT,
   compressImageFile,
-  formatByteSize,
   validatePostImageCountAfterAdd,
 } from '../../utils/imageCompression';
 import {
@@ -647,7 +646,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
       setErrorMessage(
         formatFirestoreOrAppError(
           error,
-          'Could not save your post to Firebase. Please review your details and retry.'
+          'Could not publish your post. Please try again.'
         )
       );
     } finally {
@@ -1108,7 +1107,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                             />
                           )}
                           {compressingCount > 0
-                            ? 'Compressing...'
+                            ? 'Adding...'
                             : attachments.length > 0
                             ? `Add Photo (${attachments.length}/4)`
                             : 'Select Photos'}
@@ -1194,9 +1193,6 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                                   )}
                                   <span className="pointer-events-none absolute top-1 left-1 rounded bg-[#0B1A2E]/80 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
                                     #{idx + 1}
-                                    {att.compressed
-                                      ? ` · ${formatByteSize(att.compressed.byteSize)}`
-                                      : ''}
                                   </span>
                                   <button
                                     type="button"
@@ -1256,9 +1252,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                                     </div>
                                   ) : (
                                     <p className="truncate text-[11px] font-semibold text-slate-600 tabular-nums dark:text-slate-400">
-                                      {att.compressed
-                                        ? formatByteSize(att.compressed.byteSize)
-                                        : `#${idx + 1}`}
+                                      {`Photo #${idx + 1}`}
                                     </p>
                                   )}
                                 </div>
@@ -1438,7 +1432,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                               />
                             )}
                             {compressingCount > 0
-                              ? 'Compressing...'
+                              ? 'Adding...'
                               : attachments.length > 0
                               ? `Add Photo (${attachments.length}/4)`
                               : 'Select Photos'}
@@ -1524,9 +1518,6 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                                     )}
                                     <span className="pointer-events-none absolute top-1 left-1 rounded bg-[#0B1A2E]/80 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
                                       #{idx + 1}
-                                      {att.compressed
-                                        ? ` · ${formatByteSize(att.compressed.byteSize)}`
-                                        : ''}
                                     </span>
                                     <button
                                       type="button"
@@ -1585,11 +1576,9 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                                         </button>
                                       </div>
                                     ) : (
-                                      <p className="truncate text-[11px] font-semibold text-slate-600 tabular-nums dark:text-slate-400">
-                                        {att.compressed
-                                          ? formatByteSize(att.compressed.byteSize)
-                                          : `#${idx + 1}`}
-                                      </p>
+                                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                        Photo #{idx + 1}
+                                      </span>
                                     )}
                                   </div>
                                 </div>
@@ -1758,7 +1747,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                 )}
                 <span>
                   {compressingCount > 0
-                    ? 'Compressing...'
+                    ? 'Adding photo...'
                     : isSubmitting
                     ? 'Saving...'
                     : isEditing

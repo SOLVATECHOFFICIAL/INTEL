@@ -50,7 +50,6 @@ import {
 import {
   ALL_IMAGE_FILE_ACCEPT,
   compressImageFile,
-  formatByteSize,
   type CompressedImageResult,
 } from '../../utils/imageCompression';
 import {
@@ -816,7 +815,7 @@ export const AdminEventsTab: React.FC<AdminEventsTabProps> = ({
                     aria-hidden="true"
                   />
                 )}
-                {compressingImages ? 'Compressing...' : 'Upload Image'}
+                {compressingImages ? 'Adding...' : 'Upload Image'}
               </button>
             </div>
 
@@ -911,9 +910,6 @@ export const AdminEventsTab: React.FC<AdminEventsTabProps> = ({
                         </button>
                         <span className="pointer-events-none absolute top-1 left-1 rounded bg-[#0B1A2E]/85 px-1.5 py-0.5 text-[10px] font-bold text-white">
                           {overallIdx === 0 ? '#1 Cover' : `#${overallIdx + 1}`}
-                        </span>
-                        <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                          {formatByteSize(img.byteSize)}
                         </span>
                         <button
                           type="button"

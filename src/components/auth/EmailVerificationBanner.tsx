@@ -87,7 +87,7 @@ export const EmailVerificationBanner: React.FC<EmailVerificationBannerProps> = (
       setCooldownSeconds(RESEND_COOLDOWN_SECONDS);
       setFeedback({
         tone: 'success',
-        text: `Verification link sent to ${user.email}. Check your Gmail inbox or Spam folder, click the link, then tap "I've Verified — Refresh".`,
+        text: `Verification link sent to ${user.email}. Check your email inbox or spam folder, click the link, then tap "I've Verified — Refresh".`,
       });
     } catch (error) {
       setFeedback({
@@ -108,7 +108,7 @@ export const EmailVerificationBanner: React.FC<EmailVerificationBannerProps> = (
       if (!snapshot.user?.emailVerified) {
         setFeedback({
           tone: 'info',
-          text: 'Your Gmail is not marked verified yet. Open the verification email in your inbox, click the confirmation link, then tap Refresh again.',
+          text: 'Your email address is not verified yet. Open the verification email in your inbox, click the confirmation link, then tap Refresh again.',
         });
       }
     } catch (error) {
@@ -153,11 +153,11 @@ export const EmailVerificationBanner: React.FC<EmailVerificationBannerProps> = (
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-md border border-amber-300/45 bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold tracking-wide text-amber-200 uppercase">
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
-                {isNotificationVariant ? 'Verification Notice' : 'Verify Gmail'}
+                {isNotificationVariant ? 'Verification Notice' : 'Verify Email'}
               </span>
               <h2 className="font-display text-sm font-bold text-white sm:text-base">
                 {isNotificationVariant
-                  ? 'Confirm your Gmail address to unlock all campus features'
+                  ? 'Confirm your email address to unlock all campus features'
                   : 'Verify your email address to activate full posting & campus alerts'}
               </h2>
             </div>
@@ -166,8 +166,8 @@ export const EmailVerificationBanner: React.FC<EmailVerificationBannerProps> = (
               <span className="font-semibold text-amber-200 break-all">
                 {user.email}
               </span>
-              . Open the verification email in your Gmail inbox (or check Spam /
-              Promotions), or send a fresh link right now.
+              . Open the verification email in your inbox (or check your spam
+              folder), or send a fresh link right now.
             </p>
           </div>
         </div>

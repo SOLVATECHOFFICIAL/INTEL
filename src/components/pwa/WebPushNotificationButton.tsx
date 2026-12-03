@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -9,10 +9,6 @@ import {
   X,
 } from 'lucide-react';
 import { useWebPushNotifications } from '../../hooks/useWebPushNotifications';
-import {
-  fetchPushConfigDiagnostics,
-  type ServerPushDiagnostics,
-} from '../../services/webPush';
 import { isEmbeddedIframeContext } from '../../utils/pwa';
 import { PWAInstallControl } from './PWAInstallControl';
 
@@ -58,7 +54,6 @@ export const WebPushNotificationButton: React.FC<
     capability,
     status,
     permission,
-    vapidConfigured,
     errorMessage,
     enableNotifications,
     disableNotifications,
@@ -68,27 +63,6 @@ export const WebPushNotificationButton: React.FC<
   const [dismissed, setDismissed] = useState<boolean>(() =>
     dismissible ? readBannerDismissed() : false
   );
-  const [diagnostics, setDiagnostics] = useState<ServerPushDiagnostics | null>(
-    null
-  );
-
-  useEffect(() => {
-    if (
-      variant === 'compact' ||
-      (status !== 'server_unconfigured' && vapidConfigured !== false)
-    ) {
-      return;
-    }
-    let active = true;
-    void fetchPushConfigDiagnostics().then((res) => {
-      if (active && res) {
-        setDiagnostics(res);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [status, vapidConfigured, variant]);
 
   if (dismissible && dismissed) {
     return null;
@@ -227,20 +201,12 @@ export const WebPushNotificationButton: React.FC<
           <div>
             <p className="font-semibold">
               {permission === 'granted'
-                ? 'Browser Permission On — Closed-Browser Push Needs Server Keys'
-                : 'Closed-browser push awaits server setup'}
+                ? 'Notifications Enabled in Browser'
+                : 'Push alerts are awaiting setup'}
             </p>
             <p className="mt-0.5 leading-relaxed text-amber-900/90 dark:text-amber-200/90">
-              Alerts show while the app is open. Notifications when Chrome is closed require configuring server Web Push keys on your deployment.
+              In-app alerts are active while you browse. Background notifications will activate once live push delivery is available.
             </p>
-            {diagnostics && diagnostics.missingItems.length > 0 && (
-              <p className="mt-1 text-[11px] font-medium text-amber-950 dark:text-amber-200">
-                Missing server env:{' '}
-                <span className="font-mono">
-                  {diagnostics.missingItems.join(', ')}
-                </span>
-              </p>
-            )}
           </div>
         </div>
 
@@ -265,7 +231,7 @@ export const WebPushNotificationButton: React.FC<
       return (
         <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
           {inIframe
-            ? 'Blocked inside this preview frame. Open in a full Chrome tab to allow notifications.'
+            ? 'Blocked inside an embedded view. Open in a standalone browser tab to allow notifications.'
             : 'Push notifications are blocked in your browser settings.'}
         </div>
       );
@@ -283,12 +249,12 @@ export const WebPushNotificationButton: React.FC<
         <div>
           <p className="font-semibold text-[#0B1A2E] dark:text-slate-100">
             {inIframe
-              ? 'Notifications blocked inside preview frame'
+              ? 'Notifications blocked inside embedded view'
               : 'Notifications blocked in browser settings'}
           </p>
           <p className="mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
             {inIframe
-              ? 'Chrome does not show notification prompts inside embedded preview frames. Open this website directly in its own Chrome tab, then allow notifications.'
+              ? 'Your browser does not show notification prompts inside an embedded view. Open this website in its own browser tab, then allow notifications.'
               : 'To allow push alerts later, turn notifications back on in your browser site settings and refresh.'}
           </p>
         </div>
@@ -340,7 +306,6 @@ export const WebPushNotificationButton: React.FC<
 
   const isEnabling = status === 'enabling';
   const enablingLabel = permission === 'granted' ? 'Activating...' : 'Requesting...';
-  const showVapidPendingHint = vapidConfigured === false;
 
   if (variant === 'banner') {
     return (
@@ -360,14 +325,6 @@ export const WebPushNotificationButton: React.FC<
             <p className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
               Get alerts for replies, mentions, followers, and campus news.
             </p>
-            {showVapidPendingHint && !errorMessage && (
-              <p className="mt-1 text-[11px] text-amber-800 dark:text-amber-300">
-                Browser permission can be enabled now; closed-Chrome push also needs server env keys
-                {diagnostics && diagnostics.missingItems.length > 0
-                  ? ` (${diagnostics.missingItems.join(', ')})`
-                  : ''}.
-              </p>
-            )}
             {errorMessage && (
               <p role="alert" className="mt-1 text-xs font-medium text-red-700 dark:text-red-400">
                 {errorMessage}
@@ -467,13 +424,6 @@ export const WebPushNotificationButton: React.FC<
       {status === 'ready_to_enable' && (
         <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
           Get instant alerts for replies, mentions, followers, and updates.
-        </p>
-      )}
-
-      {showVapidPendingHint && !errorMessage && (
-        <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-          Server push keys are not set yet; clicking still saves browser
-          permission.
         </p>
       )}
 

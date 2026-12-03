@@ -202,7 +202,7 @@ export async function testConnection(): Promise<ConnectionCheckResult> {
     console.error('Please check your Firebase configuration.');
     return {
       connected: false,
-      offlineError: 'Please check your Firebase configuration.',
+      offlineError: 'Unable to connect right now. Please try again.',
     };
   }
 
@@ -224,7 +224,7 @@ export async function testConnection(): Promise<ConnectionCheckResult> {
     if (isTransientFirestoreConnectionError(error)) {
       return {
         connected: false,
-        offlineError: 'Unable to reach Firestore right now.',
+        offlineError: 'Unable to connect right now. Please check your internet and try again.',
       };
     }
     return { connected: true };
